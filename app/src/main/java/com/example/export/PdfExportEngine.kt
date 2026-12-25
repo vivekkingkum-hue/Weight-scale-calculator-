@@ -36,7 +36,7 @@ object PdfExportEngine {
     ): File = withContext(Dispatchers.IO) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        val file = File(exportDir, "ScaleSnap_${stamp}.pdf")
+        val file = File(exportDir, "WeightScaleCalc_${stamp}.pdf")
 
         val sorted = entries.sortedBy { it.timestamp }
         val totalGross = sorted.sumOf { it.weightKg }
@@ -241,7 +241,7 @@ object PdfExportEngine {
             }
         }
 
-        canvas.drawText("ScaleSnap Offline Report  •  Page $pageNumber", MARGIN, PAGE_HEIGHT - 18f, labelPaint)
+        canvas.drawText("Weight Scale Calculator Report  •  Page $pageNumber", MARGIN, PAGE_HEIGHT - 18f, labelPaint)
         pdf.finishPage(page)
 
         FileOutputStream(file).use { pdf.writeTo(it) }

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "ScaleSnap"
+rootProject.name = "Weight Scale Calculator"
 
 include(":app")

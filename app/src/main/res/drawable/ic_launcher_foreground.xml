@@ -3,6 +3,6 @@
     <item
         android:width="82dp"
         android:height="82dp"
-        android:drawable="@drawable/ic_scalesnap_fg_1798201072684"
+        android:drawable="@drawable/ic_weight_scale_calc_1798204225315"
         android:gravity="center" />
 </layer-list>

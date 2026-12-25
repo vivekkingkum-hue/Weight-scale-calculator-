@@ -13,7 +13,7 @@ private val Context.dataStore by preferencesDataStore(name = "scalesnap_prefs")
 
 data class UserPreferences(
     val activeProfileId: Long = 1L,
-    val businessName: String = "ScaleSnap Weight Log",
+    val businessName: String = "Weight Scale Calculator",
     val includePhotosInPdf: Boolean = true,
     val lastCalcExpression: String = "",
     val lastCalcResult: String = "0",
@@ -33,7 +33,7 @@ class AppPreferences(private val context: Context) {
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
         UserPreferences(
             activeProfileId = prefs[Keys.ACTIVE_PROFILE_ID] ?: 1L,
-            businessName = prefs[Keys.BUSINESS_NAME] ?: "ScaleSnap Weight Log",
+            businessName = prefs[Keys.BUSINESS_NAME] ?: "Weight Scale Calculator",
             includePhotosInPdf = prefs[Keys.INCLUDE_PHOTOS_PDF] ?: true,
             lastCalcExpression = prefs[Keys.LAST_CALC_EXPRESSION] ?: "",
             lastCalcResult = prefs[Keys.LAST_CALC_RESULT] ?: "0",
@@ -46,7 +46,7 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setBusinessName(name: String) {
-        context.dataStore.edit { it[Keys.BUSINESS_NAME] = name.trim().ifEmpty { "ScaleSnap Weight Log" } }
+        context.dataStore.edit { it[Keys.BUSINESS_NAME] = name.trim().ifEmpty { "Weight Scale Calculator" } }
     }
 
     suspend fun setIncludePhotosInPdf(include: Boolean) {

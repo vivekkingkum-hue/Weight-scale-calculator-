@@ -28,7 +28,7 @@ object ExcelExportEngine {
     ): File = withContext(Dispatchers.IO) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        val file = File(exportDir, "ScaleSnap_${stamp}.xlsx")
+        val file = File(exportDir, "WeightScaleCalc_${stamp}.xlsx")
 
         val sheetXml = buildSheetXml(businessName, rangeLabel, entries, calcTape)
 
@@ -51,7 +51,7 @@ object ExcelExportEngine {
     ): File = withContext(Dispatchers.IO) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        val file = File(exportDir, "ScaleSnap_${stamp}.csv")
+        val file = File(exportDir, "WeightScaleCalc_${stamp}.csv")
 
         val sorted = entries.sortedBy { it.timestamp }
         val sb = StringBuilder()

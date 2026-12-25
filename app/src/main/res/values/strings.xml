@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ScaleSnap</string>
+    <string name="app_name">Weight Scale Calculator</string>
     <string name="nav_scan">Scan</string>
     <string name="nav_calculator">Calculator</string>
     <string name="nav_reports">Reports</string>

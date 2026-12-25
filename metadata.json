@@ -1,5 +1,5 @@
 {
-  "name": "ScaleSnap",
+  "name": "Weight Scale Calculator",
   "description": "Scan digital weighing scales offline with OCR, auto-save daily weight logs locally with photos, calculate totals in a built-in calculator, and export Excel or PDF reports.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
