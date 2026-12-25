@@ -131,6 +131,27 @@ jobs:
               ;;
           esac
 
+          # Ensure v1 (JAR), v2, and v3 signing schemes are all present for broad OEM compatibility
+          BUILD_TOOLS_DIR="$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ] && [ -f "./debug.keystore" ]; then
+            SIGNED_TMP="$(mktemp "${RUNNER_TEMP}/app-debug-signed-XXXXXX.apk")"
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks ./debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$SIGNED_TMP" \
+              "$EXPECTED_APK"
+            mv "$SIGNED_TMP" "$EXPECTED_APK"
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose --min-sdk-version 24 "$EXPECTED_APK"
+            if [ -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+              "$BUILD_TOOLS_DIR/zipalign" -c -P 16 4 "$EXPECTED_APK"
+            fi
+          fi
+
           echo "Verified debug APK: $EXPECTED_APK"
 
       - name: Upload debug APK artifact
