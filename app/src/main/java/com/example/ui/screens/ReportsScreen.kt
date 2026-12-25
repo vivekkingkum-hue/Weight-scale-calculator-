@@ -1,0 +1,338 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.local.WeightEntryEntity
+import com.example.data.model.DateRangeFilter
+import com.example.data.model.WeightFormat
+import com.example.ui.components.WeightEntryCard
+import com.example.ui.theme.JetBrainsMonoFontFamily
+
+@Composable
+fun ReportsScreen(
+    selectedFilter: DateRangeFilter,
+    selectedDateKey: String,
+    entries: List<WeightEntryEntity>,
+    includePhotosInPdf: Boolean,
+    isExporting: Boolean,
+    onSelectFilter: (DateRangeFilter) -> Unit,
+    onToggleIncludePhotos: (Boolean) -> Unit,
+    onExportExcel: () -> Unit,
+    onExportCsv: () -> Unit,
+    onExportPdf: () -> Unit,
+    onEditEntry: (WeightEntryEntity) -> Unit,
+    onDeleteEntry: (WeightEntryEntity) -> Unit,
+    onPhotoClick: (WeightEntryEntity) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val totalGross = entries.sumOf { it.weightKg }
+    val totalTare = entries.sumOf { it.tareKg }
+    val totalNet = entries.sumOf { it.netWeightKg }
+    val avgNet = if (entries.isNotEmpty()) totalNet / entries.size else 0.0
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("reports_screen"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column {
+                Text(
+                    text = stringResource(R.string.reports_title),
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                Text(
+                    text = "Export records to Excel (.xlsx), CSV, or PDF slip",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Date Range Filter Chips
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DateRangeFilter.entries.forEach { filter ->
+                    val label = if (filter == DateRangeFilter.TODAY) {
+                        WeightFormat.displayDate(selectedDateKey)
+                    } else {
+                        filter.label
+                    }
+                    FilterChip(
+                        selected = selectedFilter == filter,
+                        onClick = { onSelectFilter(filter) },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("report_filter_${filter.name.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        // Summary KPI Grid
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SummaryMetricCard(
+                    label = "NET TOTAL",
+                    value = "${WeightFormat.formatWeight(totalNet, 3)} kg",
+                    highlight = true,
+                    modifier = Modifier.weight(1.25f)
+                )
+                SummaryMetricCard(
+                    label = "ENTRIES",
+                    value = "${entries.size}",
+                    modifier = Modifier.weight(0.75f)
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SummaryMetricCard(
+                    label = "GROSS",
+                    value = "${WeightFormat.formatCompact(totalGross, 3)} kg",
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryMetricCard(
+                    label = "TARE",
+                    value = "${WeightFormat.formatCompact(totalTare, 3)} kg",
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryMetricCard(
+                    label = "AVERAGE",
+                    value = "${WeightFormat.formatCompact(avgNet, 3)} kg",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Export Controls Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Export Options",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.include_photos_pdf),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = "Embeds local photo proof inside PDF rows",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = includePhotosInPdf,
+                            onCheckedChange = onToggleIncludePhotos,
+                            modifier = Modifier.testTag("include_photos_pdf_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onExportExcel,
+                            enabled = !isExporting,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("export_excel_button")
+                        ) {
+                            Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.export_excel))
+                        }
+
+                        Button(
+                            onClick = onExportPdf,
+                            enabled = !isExporting,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("export_pdf_button")
+                        ) {
+                            Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.export_pdf))
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onExportCsv,
+                        enabled = !isExporting,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("export_csv_button")
+                    ) {
+                        if (isExporting) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Generating report…")
+                        } else {
+                            Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Export Plain CSV Spreadsheet")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Filtered entries list
+        item {
+            Text(
+                text = "Log Preview (${entries.size})",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
+        if (entries.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No entries recorded for this period yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(20.dp)
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(entries, key = { _, e -> e.id }) { idx, entry ->
+                WeightEntryCard(
+                    entry = entry,
+                    indexNumber = entries.size - idx,
+                    showDate = selectedFilter != DateRangeFilter.TODAY,
+                    onEdit = { onEditEntry(entry) },
+                    onDelete = { onDeleteEntry(entry) },
+                    onPhotoClick = { onPhotoClick(entry) }
+                )
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun SummaryMetricCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    highlight: Boolean = false
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (highlight) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (highlight) MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (highlight) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = if (highlight) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}

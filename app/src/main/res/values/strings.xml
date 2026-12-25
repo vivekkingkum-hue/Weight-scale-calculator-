@@ -1,0 +1,40 @@
+<resources>
+    <string name="app_name">ScaleSnap</string>
+    <string name="nav_scan">Scan</string>
+    <string name="nav_calculator">Calculator</string>
+    <string name="nav_reports">Reports</string>
+    <string name="nav_scales">Scales</string>
+
+    <string name="scanner_title">Display Scanner</string>
+    <string name="scanner_hint">Align weight digits inside the frame</string>
+    <string name="scanner_capture_save">Scan &amp; Save</string>
+    <string name="scanner_scanning">Reading…</string>
+    <string name="scanner_gallery">Gallery</string>
+    <string name="scanner_manual">Manual</string>
+    <string name="scanner_enable_camera">Enable Camera</string>
+    <string name="scanner_permission_desc">Camera access lets you scan digital scale displays in one tap without leaving the app.</string>
+    <string name="scanner_unavailable">Camera preview unavailable here. Use Gallery or Manual entry below.</string>
+
+    <string name="today_total">Today Net Total</string>
+    <string name="entries_label">entries</string>
+    <string name="last_saved">Saved</string>
+    <string name="empty_entries_title">No weights logged yet</string>
+    <string name="empty_entries_subtitle">Point the scanner frame at any scale display and tap Scan &amp; Save, or import multiple photos from your gallery.</string>
+
+    <string name="calc_shift_total">Shift Total</string>
+    <string name="calc_shift_all">Shift All Items</string>
+    <string name="calc_history_title">Calculation Tape</string>
+    <string name="calc_empty_history">No saved calculations yet. Press = to record your calculation on the tape.</string>
+
+    <string name="reports_title">Reports &amp; History</string>
+    <string name="export_excel">Export Excel</string>
+    <string name="export_csv">CSV</string>
+    <string name="export_pdf">Export PDF</string>
+    <string name="include_photos_pdf">Include photo thumbnails in PDF</string>
+
+    <string name="scales_title">Scale Profiles &amp; Rules</string>
+    <string name="decimal_rule_title">Decimal Placement Rule</string>
+    <string name="business_name_label">Business / Slip Header</string>
+    <string name="storage_title">Local Storage</string>
+    <string name="cleanup_photos">Remove photos (keep all numbers)</string>
+</resources>

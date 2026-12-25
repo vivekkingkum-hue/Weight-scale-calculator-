@@ -1,0 +1,828 @@
+package com.example.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.calculator.CalculatorEngine
+import com.example.data.local.AppDatabase
+import com.example.data.local.AppPreferences
+import com.example.data.local.CalcTapeEntity
+import com.example.data.local.ScaleProfileEntity
+import com.example.data.local.UserPreferences
+import com.example.data.local.WeightEntryEntity
+import com.example.data.model.DateRangeFilter
+import com.example.data.model.DecimalMode
+import com.example.data.model.OcrConfidence
+import com.example.data.model.ScalePreset
+import com.example.data.model.WeightFormat
+import com.example.data.model.WeightUnit
+import com.example.data.repository.ScaleRepository
+import com.example.data.storage.PhotoStorage
+import com.example.export.ExcelExportEngine
+import com.example.export.PdfExportEngine
+import com.example.export.ShareHelper
+import com.example.ocr.ScaleOcrProcessor
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.math.BigDecimal
+import java.math.RoundingMode
+
+enum class AppTab {
+    SCAN,
+    CALCULATOR,
+    REPORTS,
+    SCALES
+}
+
+data class CalculatorUiState(
+    val expression: String = "",
+    val result: String = "0",
+    val livePreview: String = "",
+    val sourceLabel: String = "",
+    val error: String? = null,
+    val justEvaluated: Boolean = false
+)
+
+sealed interface UiEvent {
+    data class Snackbar(
+        val message: String,
+        val actionLabel: String? = null,
+        val undoEntryId: Long? = null
+    ) : UiEvent
+
+    data class ShareReport(
+        val file: File,
+        val mimeType: String,
+        val title: String
+    ) : UiEvent
+}
+
+class ScaleSnapViewModel(application: Application) : AndroidViewModel(application) {
+    private val database = AppDatabase.getInstance(application)
+    private val preferences = AppPreferences(application)
+    private val photoStorage = PhotoStorage(application)
+    private val repository = ScaleRepository(database, preferences, photoStorage)
+    private val ocrProcessor = ScaleOcrProcessor()
+
+    private val _activeTab = MutableStateFlow(AppTab.SCAN)
+    val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()
+
+    private val _selectedDateKey = MutableStateFlow(WeightFormat.todayKey())
+    val selectedDateKey: StateFlow<String> = _selectedDateKey.asStateFlow()
+
+    private val _reportFilter = MutableStateFlow(DateRangeFilter.TODAY)
+    val reportFilter: StateFlow<DateRangeFilter> = _reportFilter.asStateFlow()
+
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val _batchProgress = MutableStateFlow<String?>(null)
+    val batchProgress: StateFlow<String?> = _batchProgress.asStateFlow()
+
+    private val _lastSavedEntry = MutableStateFlow<WeightEntryEntity?>(null)
+    val lastSavedEntry: StateFlow<WeightEntryEntity?> = _lastSavedEntry.asStateFlow()
+
+    private val _editingEntry = MutableStateFlow<WeightEntryEntity?>(null)
+    val editingEntry: StateFlow<WeightEntryEntity?> = _editingEntry.asStateFlow()
+
+    private val _showManualAddDialog = MutableStateFlow(false)
+    val showManualAddDialog: StateFlow<Boolean> = _showManualAddDialog.asStateFlow()
+
+    private val _photoPreviewEntry = MutableStateFlow<WeightEntryEntity?>(null)
+    val photoPreviewEntry: StateFlow<WeightEntryEntity?> = _photoPreviewEntry.asStateFlow()
+
+    private val _isExporting = MutableStateFlow(false)
+    val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
+
+    private val _storageBytes = MutableStateFlow(0L)
+    val storageBytes: StateFlow<Long> = _storageBytes.asStateFlow()
+
+    private val _storedPhotoCount = MutableStateFlow(0)
+    val storedPhotoCount: StateFlow<Int> = _storedPhotoCount.asStateFlow()
+
+    private val _calcState = MutableStateFlow(CalculatorUiState())
+    val calcState: StateFlow<CalculatorUiState> = _calcState.asStateFlow()
+
+    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    val userPrefs: StateFlow<UserPreferences> = repository.userPreferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
+
+    val profiles: StateFlow<List<ScaleProfileEntity>> = repository.allProfiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeProfile: StateFlow<ScaleProfileEntity> = combine(profiles, userPrefs) { list, prefs ->
+        list.firstOrNull { it.id == prefs.activeProfileId }
+            ?: list.firstOrNull()
+            ?: ScaleProfileEntity(
+                id = 1L,
+                name = "Universal Scale (3 Dec)",
+                presetType = ScalePreset.AUTO.name,
+                decimalMode = DecimalMode.FIXED_3.name,
+                defaultUnit = WeightUnit.KG.name
+            )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        ScaleProfileEntity(
+            id = 1L,
+            name = "Universal Scale (3 Dec)",
+            presetType = ScalePreset.AUTO.name,
+            decimalMode = DecimalMode.FIXED_3.name,
+            defaultUnit = WeightUnit.KG.name
+        )
+    )
+
+    val allEntries: StateFlow<List<WeightEntryEntity>> = repository.allEntries
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val distinctDates: StateFlow<List<String>> = repository.distinctDates
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val selectedDateEntries: StateFlow<List<WeightEntryEntity>> = combine(
+        allEntries,
+        _selectedDateKey
+    ) { entries, dateKey ->
+        entries.filter { it.dateKey == dateKey }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val reportEntries: StateFlow<List<WeightEntryEntity>> = combine(
+        allEntries,
+        _reportFilter,
+        _selectedDateKey
+    ) { entries, filter, dateKey ->
+        when (filter) {
+            DateRangeFilter.TODAY -> entries.filter { it.dateKey == dateKey }
+            DateRangeFilter.LAST_7 -> {
+                val from = WeightFormat.dateKeyDaysAgo(6)
+                entries.filter { it.dateKey >= from }
+            }
+            DateRangeFilter.LAST_30 -> {
+                val from = WeightFormat.dateKeyDaysAgo(29)
+                entries.filter { it.dateKey >= from }
+            }
+            DateRangeFilter.ALL -> entries
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val calcTape: StateFlow<List<CalcTapeEntity>> = repository.calcTape
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    init {
+        viewModelScope.launch {
+            repository.ensureDefaultProfiles()
+            // Restore persisted calculator state across app close / phone reboot
+            val prefs = repository.userPreferences.first()
+            if (prefs.lastCalcExpression.isNotEmpty() || prefs.lastCalcResult != "0") {
+                _calcState.value = CalculatorUiState(
+                    expression = prefs.lastCalcExpression,
+                    result = prefs.lastCalcResult,
+                    sourceLabel = prefs.lastCalcSource,
+                    livePreview = computeLivePreview(prefs.lastCalcExpression)
+                )
+            }
+            refreshStorageStats()
+        }
+    }
+
+    fun selectTab(tab: AppTab) {
+        _activeTab.value = tab
+        if (tab == AppTab.SCALES) {
+            refreshStorageStats()
+        }
+    }
+
+    fun selectDate(dateKey: String) {
+        _selectedDateKey.value = dateKey
+    }
+
+    fun selectReportFilter(filter: DateRangeFilter) {
+        _reportFilter.value = filter
+    }
+
+    fun openEditDialog(entry: WeightEntryEntity) {
+        _editingEntry.value = entry
+    }
+
+    fun closeEditDialog() {
+        _editingEntry.value = null
+    }
+
+    fun openManualAddDialog() {
+        _showManualAddDialog.value = true
+    }
+
+    fun closeManualAddDialog() {
+        _showManualAddDialog.value = false
+    }
+
+    fun openPhotoPreview(entry: WeightEntryEntity) {
+        _photoPreviewEntry.value = entry
+    }
+
+    fun closePhotoPreview() {
+        _photoPreviewEntry.value = null
+    }
+
+    fun dismissLastSaved() {
+        _lastSavedEntry.value = null
+    }
+
+    /**
+     * 1-Click Scan & Save: saves the cropped bitmap locally, runs on-device OCR with the active
+     * ScaleProfile decimal rule (default last 3 digits), stores durably in Room, and shows quick edit.
+     */
+    fun scanAndSaveBitmap(bitmap: Bitmap) {
+        if (_isScanning.value) return
+        viewModelScope.launch {
+            _isScanning.value = true
+            try {
+                val saved = saveAndRecognizeSingle(bitmap)
+                _lastSavedEntry.value = saved
+                refreshStorageStats()
+                val msg = when {
+                    saved.isDuplicateWarning -> "Saved ${WeightFormat.formatKgWithUnit(saved.netWeightKg)} (duplicate photo warning)"
+                    saved.confidence == OcrConfidence.MEDIUM.name -> "Saved ${WeightFormat.formatKgWithUnit(saved.netWeightKg)} — tap Edit to verify"
+                    else -> "Saved ${WeightFormat.formatKgWithUnit(saved.netWeightKg)}"
+                }
+                _events.emit(UiEvent.Snackbar(msg, actionLabel = "Undo", undoEntryId = saved.id))
+            } catch (e: Exception) {
+                _events.emit(UiEvent.Snackbar("Could not read photo. Please retry or add manually."))
+            } finally {
+                _isScanning.value = false
+            }
+        }
+    }
+
+    /**
+     * Batch import multiple scale photos from Android Photo Picker (zero storage permission).
+     */
+    fun importGalleryPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _isScanning.value = true
+            var successCount = 0
+            var lastEntry: WeightEntryEntity? = null
+            var duplicateCount = 0
+            try {
+                uris.forEachIndexed { index, uri ->
+                    _batchProgress.value = "Reading ${index + 1} of ${uris.size}…"
+                    val bitmap = photoStorage.decodeFromUri(uri) ?: return@forEachIndexed
+                    val entry = saveAndRecognizeSingle(bitmap)
+                    if (entry.isDuplicateWarning) duplicateCount++
+                    lastEntry = entry
+                    successCount++
+                    bitmap.recycle()
+                }
+                if (lastEntry != null) {
+                    _lastSavedEntry.value = lastEntry
+                }
+                refreshStorageStats()
+                val dupNote = if (duplicateCount > 0) " ($duplicateCount duplicate)" else ""
+                _events.emit(UiEvent.Snackbar("Imported $successCount photo(s)$dupNote"))
+            } finally {
+                _batchProgress.value = null
+                _isScanning.value = false
+            }
+        }
+    }
+
+    private suspend fun saveAndRecognizeSingle(bitmap: Bitmap): WeightEntryEntity {
+        val profile = activeProfile.value
+        val savedPhoto = photoStorage.saveBitmap(bitmap)
+        val duplicate = repository.findDuplicatePhoto(savedPhoto.hash) != null
+        val parsed = ocrProcessor.recognizeWeight(bitmap, profile)
+
+        val now = System.currentTimeMillis()
+        val unit = parsed?.unit ?: WeightUnit.fromName(profile.defaultUnit)
+        val decimalMode = DecimalMode.fromName(profile.decimalMode)
+        val decimalsUsed = parsed?.decimalPlacesUsed ?: (decimalMode.digitsAfterDecimal ?: 3)
+        val origValue = parsed?.value ?: 0.0
+        val weightKg = parsed?.weightKg ?: 0.0
+        val confidence = if (parsed == null) OcrConfidence.MEDIUM else parsed.confidence
+
+        val entity = WeightEntryEntity(
+            dateKey = _selectedDateKey.value,
+            timestamp = now,
+            rawOcrText = parsed?.matchedToken ?: parsed?.rawText ?: "",
+            originalValue = origValue,
+            originalUnit = unit.name,
+            weightKg = weightKg,
+            tareKg = 0.0,
+            netWeightKg = weightKg,
+            decimalPlacesUsed = decimalsUsed,
+            profileId = profile.id,
+            photoPath = savedPhoto.path,
+            photoHash = savedPhoto.hash,
+            note = if (parsed == null) "Unreadable OCR — please edit" else "",
+            confidence = confidence.name,
+            isDuplicateWarning = duplicate
+        )
+        val id = repository.insertEntry(entity)
+        return entity.copy(id = id)
+    }
+
+    fun addManualEntry(
+        valueText: String,
+        unit: WeightUnit,
+        tareKgText: String,
+        note: String,
+        decimalMode: DecimalMode
+    ) {
+        val numeric = parseUserValue(valueText, decimalMode) ?: return
+        val tare = tareKgText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val grossKg = round4(unit.toKg(numeric))
+        val netKg = round4((grossKg - tare).coerceAtLeast(0.0))
+        val decimals = if (valueText.contains('.')) {
+            valueText.substringAfter('.').length.coerceIn(0, 4)
+        } else {
+            decimalMode.digitsAfterDecimal ?: 0
+        }
+
+        viewModelScope.launch {
+            val entry = WeightEntryEntity(
+                dateKey = _selectedDateKey.value,
+                timestamp = System.currentTimeMillis(),
+                rawOcrText = valueText.trim(),
+                originalValue = numeric,
+                originalUnit = unit.name,
+                weightKg = grossKg,
+                tareKg = tare,
+                netWeightKg = netKg,
+                decimalPlacesUsed = decimals,
+                profileId = activeProfile.value.id,
+                note = note.trim(),
+                confidence = OcrConfidence.MANUAL.name
+            )
+            val id = repository.insertEntry(entry)
+            _lastSavedEntry.value = entry.copy(id = id)
+            _showManualAddDialog.value = false
+            _events.emit(UiEvent.Snackbar("Added ${WeightFormat.formatKgWithUnit(netKg)}"))
+        }
+    }
+
+    fun updateEntry(
+        entry: WeightEntryEntity,
+        valueText: String,
+        unit: WeightUnit,
+        tareKgText: String,
+        note: String,
+        decimalMode: DecimalMode,
+        rememberForProfile: Boolean
+    ) {
+        val cleanedText = valueText.trim()
+        val numeric = parseUserValue(cleanedText, decimalMode) ?: return
+        val tare = tareKgText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val grossKg = round4(unit.toKg(numeric))
+        val netKg = round4((grossKg - tare).coerceAtLeast(0.0))
+        val decimals = if (cleanedText.contains('.')) {
+            cleanedText.substringAfter('.').length.coerceIn(0, 4)
+        } else {
+            decimalMode.digitsAfterDecimal ?: 0
+        }
+
+        viewModelScope.launch {
+            val updated = entry.copy(
+                originalValue = numeric,
+                originalUnit = unit.name,
+                weightKg = grossKg,
+                tareKg = tare,
+                netWeightKg = netKg,
+                decimalPlacesUsed = decimals,
+                note = note.trim(),
+                confidence = OcrConfidence.HIGH.name,
+                isDuplicateWarning = false
+            )
+            repository.updateEntry(updated)
+            if (_lastSavedEntry.value?.id == entry.id) {
+                _lastSavedEntry.value = updated
+            }
+            if (rememberForProfile) {
+                val digitsOnly = cleanedText.filter { it.isDigit() }
+                repository.learnCorrectionForProfile(
+                    profileId = entry.profileId,
+                    decimalMode = decimalMode,
+                    unit = unit,
+                    rawOcrText = entry.rawOcrText,
+                    correctedDigitsOnly = digitsOnly
+                )
+                _events.emit(UiEvent.Snackbar("Updated & saved rule for your scale"))
+            } else {
+                _events.emit(UiEvent.Snackbar("Entry updated"))
+            }
+            _editingEntry.value = null
+        }
+    }
+
+    private fun parseUserValue(text: String, decimalMode: DecimalMode): Double? {
+        val trimmed = text.trim().replace(",", ".")
+        if (trimmed.isEmpty()) return null
+        // If user explicitly typed a dot, honor it verbatim
+        if (trimmed.contains('.')) return trimmed.toDoubleOrNull()
+        val digits = trimmed.filter { it.isDigit() }
+        if (digits.isEmpty()) return null
+        return trimmed.toDoubleOrNull()
+            ?: run {
+                val fixed = decimalMode.digitsAfterDecimal ?: 0
+                BigDecimal(digits).movePointLeft(fixed).toDouble()
+            }
+    }
+
+    fun deleteEntry(entry: WeightEntryEntity) {
+        viewModelScope.launch {
+            repository.deleteEntry(entry)
+            if (_lastSavedEntry.value?.id == entry.id) _lastSavedEntry.value = null
+            refreshStorageStats()
+            _events.emit(UiEvent.Snackbar("Entry deleted"))
+        }
+    }
+
+    fun undoEntryById(id: Long) {
+        viewModelScope.launch {
+            repository.deleteEntryById(id)
+            if (_lastSavedEntry.value?.id == id) _lastSavedEntry.value = null
+            refreshStorageStats()
+            _events.emit(UiEvent.Snackbar("Last scan removed"))
+        }
+    }
+
+    // ---- Scale Profile & Preferences ----
+
+    fun selectActiveProfile(profileId: Long) {
+        viewModelScope.launch {
+            repository.setActiveProfileId(profileId)
+            val chosen = profiles.value.firstOrNull { it.id == profileId }
+            if (chosen != null) {
+                _events.emit(UiEvent.Snackbar("Active scale: ${chosen.name}"))
+            }
+        }
+    }
+
+    fun updateProfileDecimalMode(profile: ScaleProfileEntity, mode: DecimalMode) {
+        viewModelScope.launch {
+            repository.updateProfile(profile.copy(decimalMode = mode.name))
+            _events.emit(UiEvent.Snackbar("${profile.name}: ${mode.shortLabel}"))
+        }
+    }
+
+    fun updateProfileUnit(profile: ScaleProfileEntity, unit: WeightUnit) {
+        viewModelScope.launch {
+            repository.updateProfile(profile.copy(defaultUnit = unit.name))
+        }
+    }
+
+    fun updateProfilePreset(profile: ScaleProfileEntity, preset: ScalePreset) {
+        viewModelScope.launch {
+            repository.updateProfile(
+                profile.copy(
+                    presetType = preset.name,
+                    contrastBoost = preset.defaultContrast
+                )
+            )
+        }
+    }
+
+    fun createProfile(
+        name: String,
+        preset: ScalePreset,
+        decimalMode: DecimalMode,
+        unit: WeightUnit
+    ) {
+        val cleanName = name.trim().ifEmpty { "Custom Scale" }
+        viewModelScope.launch {
+            val id = repository.saveProfile(
+                ScaleProfileEntity(
+                    name = cleanName,
+                    presetType = preset.name,
+                    decimalMode = decimalMode.name,
+                    defaultUnit = unit.name,
+                    contrastBoost = preset.defaultContrast
+                )
+            )
+            repository.setActiveProfileId(id)
+            _events.emit(UiEvent.Snackbar("Created & selected $cleanName"))
+        }
+    }
+
+    fun deleteProfile(profile: ScaleProfileEntity) {
+        viewModelScope.launch {
+            repository.deleteProfile(profile)
+            if (userPrefs.value.activeProfileId == profile.id) {
+                val fallback = profiles.value.firstOrNull { it.id != profile.id }?.id ?: 1L
+                repository.setActiveProfileId(fallback)
+            }
+        }
+    }
+
+    fun clearLearnedRules(profile: ScaleProfileEntity) {
+        viewModelScope.launch {
+            repository.clearLearnedRules(profile.id)
+            _events.emit(UiEvent.Snackbar("Reset learned rules for ${profile.name}"))
+        }
+    }
+
+    fun updateBusinessName(name: String) {
+        viewModelScope.launch {
+            repository.setBusinessName(name)
+            _events.emit(UiEvent.Snackbar("Report header saved"))
+        }
+    }
+
+    fun setIncludePhotosInPdf(include: Boolean) {
+        viewModelScope.launch {
+            repository.setIncludePhotosInPdf(include)
+        }
+    }
+
+    fun cleanupPhotosKeepNumbers() {
+        viewModelScope.launch {
+            val count = repository.cleanupPhotosKeepNumbers()
+            refreshStorageStats()
+            _events.emit(UiEvent.Snackbar("Removed $count photo(s). All weight numbers kept safe."))
+        }
+    }
+
+    fun refreshStorageStats() {
+        viewModelScope.launch {
+            _storageBytes.value = photoStorage.totalStorageBytes()
+            _storedPhotoCount.value = photoStorage.photoCount()
+        }
+    }
+
+    fun formatStorageSize(bytes: Long): String = photoStorage.formatBytes(bytes)
+
+    // ---- Built-in Normal Calculator with Full Data Shift ----
+
+    fun calcAppend(token: String) {
+        _calcState.update { current ->
+            val nextExpr = when {
+                current.justEvaluated && isDigitOrDot(token) -> token
+                current.justEvaluated && isOperator(token) -> current.result + token
+                current.expression.isEmpty() && isOperator(token) && token != "−" -> "0$token"
+                else -> current.expression + token
+            }
+            val updated = current.copy(
+                expression = nextExpr,
+                livePreview = computeLivePreview(nextExpr),
+                error = null,
+                justEvaluated = false
+            )
+            persistCalcState(updated)
+            updated
+        }
+    }
+
+    fun calcBackspace() {
+        _calcState.update { current ->
+            val next = if (current.expression.isNotEmpty()) current.expression.dropLast(1) else ""
+            val updated = current.copy(
+                expression = next,
+                livePreview = computeLivePreview(next),
+                result = if (next.isEmpty()) "0" else current.result,
+                error = null,
+                justEvaluated = false
+            )
+            persistCalcState(updated)
+            updated
+        }
+    }
+
+    fun calcClear() {
+        val cleared = CalculatorUiState()
+        _calcState.value = cleared
+        persistCalcState(cleared)
+    }
+
+    fun calcEvaluate() {
+        val current = _calcState.value
+        if (current.expression.isBlank()) return
+        val outcome = CalculatorEngine.evaluate(current.expression)
+        outcome.onSuccess { bd ->
+            val formatted = CalculatorEngine.formatResult(bd)
+            val source = current.sourceLabel.ifBlank { "Manual" }
+            val updated = current.copy(
+                result = formatted,
+                livePreview = "",
+                error = null,
+                justEvaluated = true
+            )
+            _calcState.value = updated
+            persistCalcState(updated)
+            viewModelScope.launch {
+                repository.addCalcTape(current.expression, formatted, source)
+            }
+        }.onFailure { err ->
+            _calcState.update { it.copy(error = err.message ?: "Invalid expression") }
+        }
+    }
+
+    fun shiftDailyTotalToCalculator(switchToCalcTab: Boolean = true) {
+        val entries = selectedDateEntries.value
+        val totalNet = entries.sumOf { it.netWeightKg }
+        val formatted = WeightFormat.formatCompact(totalNet, 3)
+        val label = "${WeightFormat.displayDate(_selectedDateKey.value)} Total (${entries.size})"
+        val updated = CalculatorUiState(
+            expression = formatted,
+            result = formatted,
+            livePreview = "",
+            sourceLabel = label,
+            error = null,
+            justEvaluated = true
+        )
+        _calcState.value = updated
+        persistCalcState(updated)
+        if (switchToCalcTab) _activeTab.value = AppTab.CALCULATOR
+        viewModelScope.launch {
+            _events.emit(UiEvent.Snackbar("Shifted total ($formatted kg) to calculator"))
+        }
+    }
+
+    fun shiftAllEntriesToCalculator(switchToCalcTab: Boolean = true) {
+        val entries = selectedDateEntries.value.sortedBy { it.timestamp }
+        if (entries.isEmpty()) {
+            viewModelScope.launch { _events.emit(UiEvent.Snackbar("No entries for this date yet")) }
+            return
+        }
+        val expression = entries.joinToString("+") { WeightFormat.formatCompact(it.netWeightKg, 3) }
+        val sum = WeightFormat.formatCompact(entries.sumOf { it.netWeightKg }, 3)
+        val label = "All ${entries.size} entries"
+        val updated = CalculatorUiState(
+            expression = expression,
+            result = sum,
+            livePreview = sum,
+            sourceLabel = label,
+            error = null,
+            justEvaluated = false
+        )
+        _calcState.value = updated
+        persistCalcState(updated)
+        if (switchToCalcTab) _activeTab.value = AppTab.CALCULATOR
+        viewModelScope.launch {
+            _events.emit(UiEvent.Snackbar("Loaded all ${entries.size} weights into calculator"))
+        }
+    }
+
+    fun insertEntryIntoCalculator(entry: WeightEntryEntity) {
+        val formatted = WeightFormat.formatCompact(entry.netWeightKg, 3)
+        _calcState.update { current ->
+            val nextExpr = when {
+                current.expression.isEmpty() || current.justEvaluated -> formatted
+                isOperator(current.expression.last().toString()) || current.expression.endsWith("(") ->
+                    current.expression + formatted
+                else -> current.expression + "+" + formatted
+            }
+            val updated = current.copy(
+                expression = nextExpr,
+                livePreview = computeLivePreview(nextExpr),
+                sourceLabel = "Custom mix",
+                error = null,
+                justEvaluated = false
+            )
+            persistCalcState(updated)
+            updated
+        }
+    }
+
+    fun reuseTapeItem(item: CalcTapeEntity) {
+        val updated = CalculatorUiState(
+            expression = item.expression,
+            result = item.result,
+            livePreview = "",
+            sourceLabel = item.sourceLabel,
+            justEvaluated = true
+        )
+        _calcState.value = updated
+        persistCalcState(updated)
+    }
+
+    fun deleteTapeItem(id: Long) {
+        viewModelScope.launch { repository.deleteCalcTapeItem(id) }
+    }
+
+    fun clearCalcTape() {
+        viewModelScope.launch {
+            repository.clearCalcTape()
+            _events.emit(UiEvent.Snackbar("Calculation tape cleared"))
+        }
+    }
+
+    private fun persistCalcState(state: CalculatorUiState) {
+        viewModelScope.launch {
+            repository.saveCalculatorState(state.expression, state.result, state.sourceLabel)
+        }
+    }
+
+    private fun computeLivePreview(expression: String): String {
+        if (expression.isBlank()) return ""
+        val sanitized = CalculatorEngine.sanitize(expression)
+        if (sanitized.none { it == '+' || it == '-' || it == '*' || it == '/' || it == '%' }) {
+            return ""
+        }
+        return CalculatorEngine.evaluate(expression)
+            .map { CalculatorEngine.formatResult(it) }
+            .getOrDefault("")
+    }
+
+    private fun isOperator(token: String): Boolean =
+        token == "+" || token == "−" || token == "-" || token == "×" || token == "÷"
+
+    private fun isDigitOrDot(token: String): Boolean =
+        token.length == 1 && (token[0].isDigit() || token[0] == '.')
+
+    // ---- Exports (Excel .xlsx, CSV, PDF) ----
+
+    fun exportExcelReport() {
+        runExport {
+            val entries = reportEntries.value
+            val prefs = userPrefs.value
+            val tape = repository.getRecentTape()
+            val file = ExcelExportEngine.exportXlsx(
+                context = getApplication(),
+                businessName = prefs.businessName,
+                rangeLabel = currentRangeLabel(),
+                entries = entries,
+                calcTape = tape
+            )
+            UiEvent.ShareReport(file, ShareHelper.MIME_XLSX, "${prefs.businessName} (Excel)")
+        }
+    }
+
+    fun exportCsvReport() {
+        runExport {
+            val entries = reportEntries.value
+            val prefs = userPrefs.value
+            val file = ExcelExportEngine.exportCsv(
+                context = getApplication(),
+                businessName = prefs.businessName,
+                rangeLabel = currentRangeLabel(),
+                entries = entries
+            )
+            UiEvent.ShareReport(file, ShareHelper.MIME_CSV, "${prefs.businessName} (CSV)")
+        }
+    }
+
+    fun exportPdfReport() {
+        runExport {
+            val entries = reportEntries.value
+            val prefs = userPrefs.value
+            val tape = repository.getRecentTape()
+            val file = PdfExportEngine.exportPdf(
+                context = getApplication(),
+                businessName = prefs.businessName,
+                rangeLabel = currentRangeLabel(),
+                entries = entries,
+                calcTape = tape,
+                includePhotos = prefs.includePhotosInPdf
+            )
+            UiEvent.ShareReport(file, ShareHelper.MIME_PDF, "${prefs.businessName} (PDF)")
+        }
+    }
+
+    private fun runExport(block: suspend () -> UiEvent.ShareReport) {
+        if (reportEntries.value.isEmpty()) {
+            viewModelScope.launch {
+                _events.emit(UiEvent.Snackbar("No weight entries in this period to export"))
+            }
+            return
+        }
+        viewModelScope.launch {
+            _isExporting.value = true
+            try {
+                _events.emit(block())
+            } catch (e: Exception) {
+                _events.emit(UiEvent.Snackbar("Export failed: ${e.message ?: "unknown error"}"))
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    private fun currentRangeLabel(): String = when (_reportFilter.value) {
+        DateRangeFilter.TODAY -> WeightFormat.displayDate(_selectedDateKey.value)
+        DateRangeFilter.LAST_7 -> "Last 7 Days"
+        DateRangeFilter.LAST_30 -> "Last 30 Days"
+        DateRangeFilter.ALL -> "All Records"
+    }
+
+    private fun round4(value: Double): Double =
+        BigDecimal.valueOf(value).setScale(4, RoundingMode.HALF_UP).toDouble()
+
+    override fun onCleared() {
+        super.onCleared()
+        ocrProcessor.close()
+    }
+}
