@@ -3,10 +3,14 @@ package com.example.ui.components
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -51,7 +55,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,9 +84,9 @@ import com.example.ui.theme.ScannerBezel
 import com.example.ui.theme.ScannerBracket
 
 /**
- * Compact inline display scanner — NEVER opens a full-screen camera.
- * Fits right inside the Scan screen so users align the LED/LCD weight readout
- * and tap once to save the cropped photo locally + run OCR automatically.
+ * Compact inline display scanner — NEVER opens a full-screen camera and
+ * NEVER redirects the Scan button to the Gallery picker.
+ * Uses CameraX Preview + ImageCapture for reliable 1-tap direct scanning.
  */
 @Composable
 fun CompactScannerCard(
@@ -91,6 +97,7 @@ fun CompactScannerCard(
     batchProgress: String?,
     onToggleCamera: (Boolean) -> Unit,
     onCaptureBitmap: (Bitmap) -> Unit,
+    onCameraNotice: (String) -> Unit,
     onPickGallery: () -> Unit,
     onManualAdd: () -> Unit,
     modifier: Modifier = Modifier
@@ -107,29 +114,115 @@ fun CompactScannerCard(
     }
     var permissionDeniedOnce by remember { mutableStateOf(false) }
     var cameraUnavailable by remember { mutableStateOf(false) }
+    var cameraReady by remember { mutableStateOf(false) }
+    var isTakingPicture by remember { mutableStateOf(false) }
     var torchEnabled by remember { mutableStateOf(false) }
     var zoomedIn by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+
+    LaunchedEffect(cameraEnabled, hasCameraPermission) {
+        if (cameraEnabled && hasCameraPermission) {
+            cameraUnavailable = false
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
-        if (!granted) permissionDeniedOnce = true
+        if (!granted) {
+            permissionDeniedOnce = true
+            onCameraNotice("Camera permission denied. Allow Camera or use Gallery.")
+        } else {
+            cameraUnavailable = false
+        }
     }
 
     DisposableEffect(cameraEnabled, hasCameraPermission) {
         onDispose {
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
             torchEnabled = false
+            cameraReady = false
             cameraRef = null
+            imageCaptureRef = null
             previewViewRef = null
             runCatching {
                 ProcessCameraProvider.getInstance(context).get().unbindAll()
             }
         }
     }
+
+    fun triggerDirectCapture() {
+        if (!cameraEnabled) {
+            onToggleCamera(true)
+            return
+        }
+        if (!hasCameraPermission) {
+            permissionLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
+        if (cameraUnavailable) {
+            onCameraNotice("No working camera found on this device. Retry Camera ON or use Gallery.")
+            return
+        }
+
+        // Fast path: grab the live PreviewView frame immediately if available
+        val liveFrame = runCatching { previewViewRef?.bitmap }.getOrNull()
+        if (liveFrame != null && liveFrame.width > 0 && liveFrame.height > 0) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onCaptureBitmap(cropCenterBand(liveFrame))
+            return
+        }
+
+        // Reliable path: capture a real frame via CameraX ImageCapture (never opens Gallery!)
+        val capture = imageCaptureRef
+        if (capture != null && !isTakingPicture) {
+            isTakingPicture = true
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            val mainExecutor = ContextCompat.getMainExecutor(context)
+            capture.takePicture(
+                mainExecutor,
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        isTakingPicture = false
+                        val bitmap = runCatching {
+                            val raw = image.toBitmap()
+                            rotateBitmapIfNeeded(raw, image.imageInfo.rotationDegrees)
+                        }.getOrNull()
+                        image.close()
+
+                        if (bitmap != null) {
+                            val cropped = cropCenterBand(bitmap)
+                            if (cropped !== bitmap && !bitmap.isRecycled) {
+                                bitmap.recycle()
+                            }
+                            onCaptureBitmap(cropped)
+                        } else {
+                            onCameraNotice("Could not capture camera frame. Hold steady and tap Scan again.")
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        isTakingPicture = false
+                        onCameraNotice("Camera capture failed. Please wait a second and tap Scan again.")
+                    }
+                }
+            )
+            return
+        }
+
+        onCameraNotice(
+            if (isTakingPicture) {
+                "Capturing photo…"
+            } else {
+                "Camera is starting up — please tap Scan again in a moment."
+            }
+        )
+    }
+
+    val busy = isScanning || isTakingPicture
 
     Surface(
         modifier = modifier
@@ -157,7 +250,11 @@ fun CompactScannerCard(
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(
-                                if (cameraEnabled && hasCameraPermission && !cameraUnavailable) ScannerBracket else Color.Gray
+                                if (cameraEnabled && hasCameraPermission && cameraReady && !cameraUnavailable) {
+                                    ScannerBracket
+                                } else {
+                                    Color.Gray
+                                }
                             )
                     )
                     Text(
@@ -224,6 +321,7 @@ fun CompactScannerCard(
                                 runCatching { cameraRef?.cameraControl?.enableTorch(false) }
                                 torchEnabled = false
                                 zoomedIn = false
+                                cameraReady = false
                             }
                             onToggleCamera(next)
                         },
@@ -302,7 +400,7 @@ fun CompactScannerCard(
                             )
                             Text(
                                 text = if (permissionDeniedOnce) {
-                                    "Camera permission denied. You can still import photos from Gallery or add manually."
+                                    "Camera permission denied. Allow Camera permission to scan directly."
                                 } else {
                                     stringResource(R.string.scanner_permission_desc)
                                 },
@@ -333,7 +431,7 @@ fun CompactScannerCard(
                         Column(
                             modifier = Modifier.padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.VideocamOff,
@@ -347,50 +445,72 @@ fun CompactScannerCard(
                                 color = Color.White.copy(alpha = 0.78f),
                                 textAlign = TextAlign.Center
                             )
+                            Button(
+                                onClick = {
+                                    cameraUnavailable = false
+                                    cameraReady = false
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ScannerBracket,
+                                    contentColor = ScannerBezel
+                                )
+                            ) {
+                                Text("Retry Camera")
+                            }
                         }
                     }
 
                     else -> {
-                        AndroidView(
-                            factory = { ctx ->
-                                val previewView = PreviewView(ctx).apply {
-                                    scaleType = PreviewView.ScaleType.FILL_CENTER
-                                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                }
-                                previewViewRef = previewView
-                                val providerFuture = ProcessCameraProvider.getInstance(ctx)
-                                providerFuture.addListener(
-                                    {
-                                        runCatching {
-                                            val provider = providerFuture.get()
-                                            val preview = Preview.Builder().build().also {
-                                                it.surfaceProvider = previewView.surfaceProvider
+                        key(cameraEnabled, hasCameraPermission) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    val previewView = PreviewView(ctx).apply {
+                                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                    }
+                                    previewViewRef = previewView
+                                    val providerFuture = ProcessCameraProvider.getInstance(ctx)
+                                    providerFuture.addListener(
+                                        {
+                                            runCatching {
+                                                val provider = providerFuture.get()
+                                                val preview = Preview.Builder().build().also {
+                                                    it.surfaceProvider = previewView.surfaceProvider
+                                                }
+                                                val imageCapture = ImageCapture.Builder()
+                                                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                                                    .build()
+                                                provider.unbindAll()
+                                                val camera = provider.bindToLifecycle(
+                                                    lifecycleOwner,
+                                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                                    preview,
+                                                    imageCapture
+                                                )
+                                                cameraRef = camera
+                                                imageCaptureRef = imageCapture
+                                                cameraReady = true
+                                                cameraUnavailable = false
+                                            }.onFailure {
+                                                cameraReady = false
+                                                cameraUnavailable = true
                                             }
-                                            provider.unbindAll()
-                                            val camera = provider.bindToLifecycle(
-                                                lifecycleOwner,
-                                                CameraSelector.DEFAULT_BACK_CAMERA,
-                                                preview
-                                            )
-                                            cameraRef = camera
-                                        }.onFailure {
-                                            cameraUnavailable = true
-                                        }
-                                    },
-                                    ContextCompat.getMainExecutor(ctx)
-                                )
-                                previewView
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                                        },
+                                        ContextCompat.getMainExecutor(ctx)
+                                    )
+                                    previewView
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
 
                 // Crisp amber corner brackets overlay
-                ScannerReticleOverlay(isScanning = isScanning)
+                ScannerReticleOverlay(isScanning = busy)
 
                 // Scanning progress overlay
-                if (isScanning) {
+                if (busy) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -411,7 +531,10 @@ fun CompactScannerCard(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = batchProgress ?: stringResource(R.string.scanner_scanning),
+                                text = when {
+                                    isTakingPicture -> "Capturing…"
+                                    else -> batchProgress ?: stringResource(R.string.scanner_scanning)
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White
                             )
@@ -422,32 +545,15 @@ fun CompactScannerCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 1-Click Capture & Save + Gallery + Manual row
+            // 1-Click Direct Scan & Save + Gallery + Manual row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = {
-                        if (!cameraEnabled) {
-                            onToggleCamera(true)
-                            return@Button
-                        }
-                        if (!hasCameraPermission) {
-                            permissionLauncher.launch(Manifest.permission.CAMERA)
-                            return@Button
-                        }
-                        val frame = previewViewRef?.bitmap
-                        if (frame != null) {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            val cropped = cropCenterBand(frame)
-                            onCaptureBitmap(cropped)
-                        } else {
-                            onPickGallery()
-                        }
-                    },
-                    enabled = !isScanning,
+                    onClick = { triggerDirectCapture() },
+                    enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ScannerBracket,
                         contentColor = ScannerBezel
@@ -468,7 +574,7 @@ fun CompactScannerCard(
                     Text(
                         text = when {
                             !cameraEnabled -> "Camera On"
-                            cameraUnavailable -> "Pick Photo & Scan"
+                            !hasCameraPermission -> "Allow Camera"
                             else -> stringResource(R.string.scanner_capture_save)
                         },
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
@@ -478,7 +584,7 @@ fun CompactScannerCard(
 
                 Surface(
                     onClick = onPickGallery,
-                    enabled = !isScanning,
+                    enabled = !busy,
                     shape = RoundedCornerShape(14.dp),
                     color = Color.White.copy(alpha = 0.1f),
                     modifier = Modifier
@@ -506,7 +612,7 @@ fun CompactScannerCard(
 
                 Surface(
                     onClick = onManualAdd,
-                    enabled = !isScanning,
+                    enabled = !busy,
                     shape = RoundedCornerShape(14.dp),
                     color = Color.White.copy(alpha = 0.1f),
                     modifier = Modifier
@@ -554,16 +660,12 @@ private fun ScannerReticleOverlay(isScanning: Boolean) {
         val top = padY
         val bottom = size.height - padY
 
-        // Top-left
         drawLine(ScannerBracket, Offset(left, top), Offset(left + arm, top), stroke, StrokeCap.Round)
         drawLine(ScannerBracket, Offset(left, top), Offset(left, top + arm), stroke, StrokeCap.Round)
-        // Top-right
         drawLine(ScannerBracket, Offset(right - arm, top), Offset(right, top), stroke, StrokeCap.Round)
         drawLine(ScannerBracket, Offset(right, top), Offset(right, top + arm), stroke, StrokeCap.Round)
-        // Bottom-left
         drawLine(ScannerBracket, Offset(left, bottom), Offset(left + arm, bottom), stroke, StrokeCap.Round)
         drawLine(ScannerBracket, Offset(left, bottom - arm), Offset(left, bottom), stroke, StrokeCap.Round)
-        // Bottom-right
         drawLine(ScannerBracket, Offset(right - arm, bottom), Offset(right, bottom), stroke, StrokeCap.Round)
         drawLine(ScannerBracket, Offset(right, bottom - arm), Offset(right, bottom), stroke, StrokeCap.Round)
 
@@ -577,6 +679,12 @@ private fun ScannerReticleOverlay(isScanning: Boolean) {
             )
         }
     }
+}
+
+private fun rotateBitmapIfNeeded(source: Bitmap, rotationDegrees: Int): Bitmap {
+    if (rotationDegrees == 0) return source
+    val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+    return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
 }
 
 private fun cropCenterBand(source: Bitmap): Bitmap {

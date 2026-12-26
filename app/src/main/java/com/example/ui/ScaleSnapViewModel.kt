@@ -122,6 +122,9 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isExporting = MutableStateFlow(false)
     val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
 
+    private val _lastExportedReport = MutableStateFlow<UiEvent.ShareReport?>(null)
+    val lastExportedReport: StateFlow<UiEvent.ShareReport?> = _lastExportedReport.asStateFlow()
+
     private val _storageBytes = MutableStateFlow(0L)
     val storageBytes: StateFlow<Long> = _storageBytes.asStateFlow()
 
@@ -283,8 +286,28 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearNowBatch() {
         viewModelScope.launch {
-            repository.setSessionStartTimestamp(System.currentTimeMillis())
+            repository.clearNowBatch(System.currentTimeMillis())
             _events.emit(UiEvent.Snackbar("Cleared Now batch. All entries kept safe in Today."))
+        }
+    }
+
+    fun saveNowBatchDetails(customerName: String, rateText: String) {
+        viewModelScope.launch {
+            repository.setNowBatchDetails(customerName, rateText)
+            _events.emit(UiEvent.Snackbar("Saved Now details"))
+        }
+    }
+
+    fun emitNotice(message: String) {
+        viewModelScope.launch {
+            _events.emit(UiEvent.Snackbar(message))
+        }
+    }
+
+    fun shareLastExport() {
+        val last = _lastExportedReport.value ?: return
+        viewModelScope.launch {
+            _events.emit(last)
         }
     }
 
@@ -652,13 +675,14 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateProfileDecimalMode(profile: ScaleProfileEntity, mode: DecimalMode) {
         viewModelScope.launch {
             repository.updateProfile(profile.copy(decimalMode = mode.name))
-            _events.emit(UiEvent.Snackbar("${profile.name}: ${mode.shortLabel}"))
+            _events.emit(UiEvent.Snackbar("Saved: ${profile.name} (${mode.shortLabel})"))
         }
     }
 
     fun updateProfileUnit(profile: ScaleProfileEntity, unit: WeightUnit) {
         viewModelScope.launch {
             repository.updateProfile(profile.copy(defaultUnit = unit.name))
+            _events.emit(UiEvent.Snackbar("Saved: ${profile.name} (${unit.symbol})"))
         }
     }
 
@@ -670,6 +694,7 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
                     contrastBoost = preset.defaultContrast
                 )
             )
+            _events.emit(UiEvent.Snackbar("Saved: ${profile.name} (${preset.title})"))
         }
     }
 
@@ -967,6 +992,7 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun exportPdfReport(
+        customerName: String = "",
         ratePerKg: Double? = null,
         includePhotos: Boolean = userPrefs.value.includePhotosInPdf,
         includeUpiQr: Boolean = userPrefs.value.includeUpiQrInPdf
@@ -975,6 +1001,10 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.setIncludePhotosInPdf(includePhotos)
             repository.setIncludeUpiQrInPdf(includeUpiQr)
+            if (_reportFilter.value == DateRangeFilter.NOW) {
+                val rateStr = ratePerKg?.let { WeightFormat.formatCompact(it, 2) } ?: ""
+                repository.setNowBatchDetails(customerName, rateStr)
+            }
         }
         runExport {
             val entries = reportEntries.value
@@ -987,12 +1017,18 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
                 entries = entries,
                 calcTape = tape,
                 includePhotos = includePhotos,
+                customerName = customerName,
                 ratePerKg = ratePerKg,
                 upiId = prefs.upiId,
                 upiPayeeName = prefs.upiPayeeName,
                 includeUpiQr = includeUpiQr
             )
-            UiEvent.ShareReport(file, ShareHelper.MIME_PDF, "${prefs.businessName} (PDF)")
+            val label = if (customerName.isNotBlank()) {
+                "${customerName.trim()} - PDF"
+            } else {
+                "${prefs.businessName} (PDF)"
+            }
+            UiEvent.ShareReport(file, ShareHelper.MIME_PDF, label)
         }
     }
 
@@ -1006,7 +1042,9 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _isExporting.value = true
             try {
-                _events.emit(block())
+                val report = block()
+                _lastExportedReport.value = report
+                _events.emit(report)
             } catch (e: Exception) {
                 _events.emit(UiEvent.Snackbar("Export failed: ${e.message ?: "unknown error"}"))
             } finally {

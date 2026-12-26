@@ -33,6 +33,7 @@ object PdfExportEngine {
         entries: List<WeightEntryEntity>,
         calcTape: List<CalcTapeEntity>,
         includePhotos: Boolean,
+        customerName: String = "",
         ratePerKg: Double? = null,
         upiId: String = "",
         upiPayeeName: String = "",
@@ -116,10 +117,12 @@ object PdfExportEngine {
         }
 
         // Report banner
-        val bannerRect = RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + 72f)
+        val cleanCustomer = customerName.trim()
+        val bannerHeight = if (cleanCustomer.isNotEmpty()) 88f else 72f
+        val bannerRect = RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + bannerHeight)
         canvas.drawRoundRect(bannerRect, 10f, 10f, headerBgPaint)
         canvas.drawRoundRect(
-            RectF(MARGIN, MARGIN + 66f, PAGE_WIDTH - MARGIN, MARGIN + 72f),
+            RectF(MARGIN, MARGIN + bannerHeight - 6f, PAGE_WIDTH - MARGIN, MARGIN + bannerHeight),
             3f,
             3f,
             accentPaint
@@ -131,9 +134,17 @@ object PdfExportEngine {
             MARGIN + 50f,
             subtitlePaint
         )
+        if (cleanCustomer.isNotEmpty()) {
+            val custPaint = Paint(subtitlePaint).apply {
+                color = Color.parseColor("#FFB74D")
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val truncatedCust = if (cleanCustomer.length > 52) cleanCustomer.take(50) + "…" else cleanCustomer
+            canvas.drawText("Customer: $truncatedCust", MARGIN + 18f, MARGIN + 69f, custPaint)
+        }
 
         // Summary KPI cards
-        var y = MARGIN + 88f
+        var y = MARGIN + bannerHeight + 16f
         val contentWidth = PAGE_WIDTH - MARGIN * 2
         val gap = 10f
         val cardWidth = (contentWidth - gap * 3) / 4f
@@ -287,11 +298,16 @@ object PdfExportEngine {
 
             if (shouldDrawQr) {
                 val payeeLabel = upiPayeeName.trim().ifEmpty { businessName }
+                val qrNote = if (cleanCustomer.isNotEmpty()) {
+                    "$cleanCustomer - $businessName ($rangeLabel)"
+                } else {
+                    "$businessName ($rangeLabel)"
+                }
                 val upiUri = QrCodeGenerator.buildUpiUri(
                     upiId = upiId,
                     payeeName = payeeLabel,
                     amountRupees = totalAmount,
-                    note = "$businessName ($rangeLabel)"
+                    note = qrNote
                 )
                 val infoY = if (hasRate) y + 84f else y + 86f
                 canvas.drawText(

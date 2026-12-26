@@ -73,6 +73,7 @@ fun ScanScreen(
     lastSavedEntry: WeightEntryEntity?,
     onToggleCamera: (Boolean) -> Unit,
     onCaptureBitmap: (Bitmap) -> Unit,
+    onCameraNotice: (String) -> Unit,
     onPickGallery: () -> Unit,
     onManualAdd: () -> Unit,
     onShiftToCalculator: () -> Unit,
@@ -176,6 +177,7 @@ fun ScanScreen(
                 batchProgress = batchProgress,
                 onToggleCamera = onToggleCamera,
                 onCaptureBitmap = onCaptureBitmap,
+                onCameraNotice = onCameraNotice,
                 onPickGallery = onPickGallery,
                 onManualAdd = onManualAdd
             )

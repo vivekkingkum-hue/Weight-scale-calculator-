@@ -113,10 +113,12 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
     val showManualAdd by viewModel.showManualAddDialog.collectAsStateWithLifecycle()
     val photoPreviewEntry by viewModel.photoPreviewEntry.collectAsStateWithLifecycle()
     val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
+    val lastExportedReport by viewModel.lastExportedReport.collectAsStateWithLifecycle()
     val storageBytes by viewModel.storageBytes.collectAsStateWithLifecycle()
     val storedPhotoCount by viewModel.storedPhotoCount.collectAsStateWithLifecycle()
 
     var showDatePicker by remember { mutableStateOf(false) }
+    var entryPendingDelete by remember { mutableStateOf<com.example.data.local.WeightEntryEntity?>(null) }
 
     // Zero-permission Android Photo Picker supporting multiple scale photos at once
     val galleryPicker = rememberLauncherForActivityResult(
@@ -146,7 +148,10 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                     }
                 }
                 is UiEvent.ShareReport -> {
-                    ShareHelper.shareFile(context, event.file, event.mimeType, event.title)
+                    val shared = ShareHelper.shareFile(context, event.file, event.mimeType, event.title)
+                    if (!shared) {
+                        snackbarHostState.showSnackbar("Saved report, but no share app was found on this device.")
+                    }
                 }
             }
         }
@@ -203,6 +208,7 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                     lastSavedEntry = lastSavedEntry,
                     onToggleCamera = { viewModel.setCameraEnabled(it) },
                     onCaptureBitmap = { viewModel.scanAndSaveBitmap(it) },
+                    onCameraNotice = { viewModel.emitNotice(it) },
                     onPickGallery = {
                         galleryPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -212,7 +218,7 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                     onShiftToCalculator = { viewModel.shiftDailyTotalToCalculator(switchToCalcTab = true) },
                     onOpenScalesSettings = { viewModel.selectTab(AppTab.SCALES) },
                     onEditEntry = { viewModel.openEditDialog(it) },
-                    onDeleteEntry = { viewModel.deleteEntry(it) },
+                    onDeleteEntry = { entryPendingDelete = it },
                     onPhotoClick = { viewModel.openPhotoPreview(it) },
                     onDismissLastSaved = { viewModel.dismissLastSaved() },
                     onCycleDate = {
@@ -250,16 +256,21 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                     selectedDateKey = selectedDateKey,
                     entries = reportEntries,
                     todayCount = todayEntryCount,
+                    nowCustomerName = userPrefs.nowCustomerName,
+                    nowRateText = userPrefs.nowRatePerKg,
                     includePhotosInPdf = userPrefs.includePhotosInPdf,
                     isExporting = isExporting,
+                    lastExportedTitle = lastExportedReport?.title,
                     onSelectFilter = { viewModel.selectReportFilter(it) },
+                    onSaveNowDetails = { cust, rate -> viewModel.saveNowBatchDetails(cust, rate) },
                     onClearNow = { viewModel.clearNowBatch() },
                     onToggleIncludePhotos = { viewModel.setIncludePhotosInPdf(it) },
                     onExportExcel = { viewModel.exportExcelReport() },
                     onExportCsv = { viewModel.exportCsvReport() },
                     onExportPdf = { viewModel.openPdfExportDialog() },
+                    onShareLastExport = { viewModel.shareLastExport() },
                     onEditEntry = { viewModel.openEditDialog(it) },
-                    onDeleteEntry = { viewModel.deleteEntry(it) },
+                    onDeleteEntry = { entryPendingDelete = it },
                     onPhotoClick = { viewModel.openPhotoPreview(it) }
                 )
 
@@ -308,22 +319,60 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
         )
     }
 
-    // PDF Export Popup (asks optional ₹/kg rate fresh every export)
+    // PDF Export Popup (pre-fills Customer Name & ₹/kg from Now batch when exporting Now)
     if (showPdfExportDialog) {
+        val isNow = reportFilter == com.example.data.model.DateRangeFilter.NOW
         PdfExportDialog(
             rangeLabel = viewModel.currentRangeLabel(),
             entryCount = reportEntries.size,
             totalNetKg = reportEntries.sumOf { it.netWeightKg },
+            initialCustomerName = if (isNow) userPrefs.nowCustomerName else "",
+            initialRateText = if (isNow) userPrefs.nowRatePerKg else "",
             defaultIncludePhotos = userPrefs.includePhotosInPdf,
             defaultIncludeUpiQr = userPrefs.includeUpiQrInPdf,
             savedUpiId = userPrefs.upiId,
             onDismiss = { viewModel.closePdfExportDialog() },
-            onGeneratePdf = { ratePerKg, includePhotos, includeUpiQr ->
+            onGeneratePdf = { customerName, ratePerKg, includePhotos, includeUpiQr ->
                 viewModel.exportPdfReport(
+                    customerName = customerName,
                     ratePerKg = ratePerKg,
                     includePhotos = includePhotos,
                     includeUpiQr = includeUpiQr
                 )
+            }
+        )
+    }
+
+    // Delete confirmation dialog for all weight entries (Scan & Reports)
+    entryPendingDelete?.let { entry ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { entryPendingDelete = null },
+            title = { Text("Delete weight entry?") },
+            text = {
+                Text(
+                    "Delete ${WeightFormat.formatKgWithUnit(entry.netWeightKg)} recorded on ${WeightFormat.displayDateTime(entry.timestamp)}? This cannot be undone."
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        viewModel.deleteEntry(entry)
+                        entryPendingDelete = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_entry_button")
+                ) {
+                    Text(
+                        text = "Delete",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { entryPendingDelete = null }
+                ) {
+                    Text("Cancel")
+                }
             }
         )
     }

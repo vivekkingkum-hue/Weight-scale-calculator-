@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.delay
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -79,10 +81,33 @@ fun ScalesScreen(
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var showCleanupConfirm by remember { mutableStateOf(false) }
+    var profilePendingDelete by remember { mutableStateOf<ScaleProfileEntity?>(null) }
     var headerDraft by remember(businessName) { mutableStateOf(businessName) }
     var upiDraft by remember(upiId) { mutableStateOf(upiId) }
     var payeeDraft by remember(upiPayeeName) { mutableStateOf(upiPayeeName) }
     var upiError by remember { mutableStateOf<String?>(null) }
+    var rulesSaved by remember { mutableStateOf(false) }
+    var headerSaved by remember { mutableStateOf(false) }
+    var upiSaved by remember { mutableStateOf(false) }
+
+    LaunchedEffect(rulesSaved) {
+        if (rulesSaved) {
+            delay(2500)
+            rulesSaved = false
+        }
+    }
+    LaunchedEffect(headerSaved) {
+        if (headerSaved) {
+            delay(2500)
+            headerSaved = false
+        }
+    }
+    LaunchedEffect(upiSaved) {
+        if (upiSaved) {
+            delay(2500)
+            upiSaved = false
+        }
+    }
 
     val activeDecimal = DecimalMode.fromName(activeProfile.decimalMode)
     val activePreset = ScalePreset.fromName(activeProfile.presetType)
@@ -138,10 +163,19 @@ fun ScalesScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = stringResource(R.string.decimal_rule_title),
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.decimal_rule_title),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        if (rulesSaved) {
+                            SavedChip()
+                        }
+                    }
                     Text(
                         text = "Active: ${activeProfile.name} · ${activeDecimal.example}",
                         style = MaterialTheme.typography.bodySmall.copy(
@@ -158,7 +192,10 @@ fun ScalesScreen(
                         DecimalMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = activeDecimal == mode,
-                                onClick = { onUpdateDecimalMode(activeProfile, mode) },
+                                onClick = {
+                                    onUpdateDecimalMode(activeProfile, mode)
+                                    rulesSaved = true
+                                },
                                 label = { Text(mode.shortLabel) },
                                 modifier = Modifier.testTag("decimal_rule_${mode.name.lowercase()}")
                             )
@@ -178,7 +215,10 @@ fun ScalesScreen(
                         ScalePreset.entries.forEach { preset ->
                             FilterChip(
                                 selected = activePreset == preset,
-                                onClick = { onUpdatePreset(activeProfile, preset) },
+                                onClick = {
+                                    onUpdatePreset(activeProfile, preset)
+                                    rulesSaved = true
+                                },
                                 label = { Text(preset.title) }
                             )
                         }
@@ -192,7 +232,10 @@ fun ScalesScreen(
                         WeightUnit.entries.forEach { unit ->
                             FilterChip(
                                 selected = activeUnit == unit,
-                                onClick = { onUpdateUnit(activeProfile, unit) },
+                                onClick = {
+                                    onUpdateUnit(activeProfile, unit)
+                                    rulesSaved = true
+                                },
                                 label = { Text(unit.label) }
                             )
                         }
@@ -295,7 +338,7 @@ fun ScalesScreen(
                         )
                     }
                     if (!profile.isDefault) {
-                        IconButton(onClick = { onDeleteProfile(profile) }) {
+                        IconButton(onClick = { profilePendingDelete = profile }) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
                                 contentDescription = "Delete scale profile",
@@ -320,25 +363,44 @@ fun ScalesScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = stringResource(R.string.business_name_label),
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.business_name_label),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        if (headerSaved) {
+                            SavedChip()
+                        }
+                    }
                     OutlinedTextField(
                         value = headerDraft,
-                        onValueChange = { headerDraft = it },
+                        onValueChange = {
+                            headerDraft = it
+                            headerSaved = false
+                        },
                         placeholder = { Text("Used on PDF & Excel reports") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
-                        onClick = { onSaveBusinessName(headerDraft) },
+                        onClick = {
+                            onSaveBusinessName(headerDraft)
+                            headerSaved = true
+                        },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.align(Alignment.End)
                     ) {
-                        Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            imageVector = if (headerSaved) Icons.Rounded.CheckCircle else Icons.Rounded.Save,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save Header")
+                        Text(if (headerSaved) "Saved" else "Save Header")
                     }
                 }
             }
@@ -357,19 +419,28 @@ fun ScalesScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCode2,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "UPI Payment QR (PDF Bills)",
-                            style = MaterialTheme.typography.titleMedium
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCode2,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "UPI Payment QR (PDF Bills)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        if (upiSaved) {
+                            SavedChip()
+                        }
                     }
                     Text(
                         text = "Save your UPI ID once to automatically print a scannable payment QR inside PDF slips.",
@@ -381,6 +452,7 @@ fun ScalesScreen(
                         onValueChange = {
                             upiDraft = it
                             upiError = null
+                            upiSaved = false
                         },
                         label = { Text("UPI ID") },
                         placeholder = { Text("e.g. yourshop@upi") },
@@ -393,7 +465,10 @@ fun ScalesScreen(
                     )
                     OutlinedTextField(
                         value = payeeDraft,
-                        onValueChange = { payeeDraft = it },
+                        onValueChange = {
+                            payeeDraft = it
+                            upiSaved = false
+                        },
                         label = { Text("Payee Name (optional)") },
                         placeholder = { Text("Shown inside GPay / PhonePe / Paytm") },
                         singleLine = true,
@@ -408,6 +483,7 @@ fun ScalesScreen(
                                 upiError = "Enter a valid UPI ID like name@okaxis or shop@upi"
                             } else {
                                 onSaveUpiDetails(trimmed, payeeDraft.trim())
+                                upiSaved = true
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -415,9 +491,13 @@ fun ScalesScreen(
                             .align(Alignment.End)
                             .testTag("save_upi_button")
                     ) {
-                        Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            imageVector = if (upiSaved) Icons.Rounded.CheckCircle else Icons.Rounded.Save,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save UPI")
+                        Text(if (upiSaved) "Saved" else "Save UPI")
                     }
                 }
             }
@@ -476,6 +556,29 @@ fun ScalesScreen(
             onCreate = { name, preset, mode, unit ->
                 onCreateProfile(name, preset, mode, unit)
                 showCreateDialog = false
+            }
+        )
+    }
+
+    profilePendingDelete?.let { profile ->
+        AlertDialog(
+            onDismissRequest = { profilePendingDelete = null },
+            title = { Text("Delete scale profile?") },
+            text = { Text("Remove \"${profile.name}\" and its saved rules? Your recorded weights stay safe.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteProfile(profile)
+                        profilePendingDelete = null
+                    }
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { profilePendingDelete = null }) {
+                    Text("Cancel")
+                }
             }
         )
     }
@@ -584,6 +687,32 @@ private fun CreateProfileDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SavedChip() {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "Saved",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
         }
     }
 }

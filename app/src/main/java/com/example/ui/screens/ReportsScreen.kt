@@ -17,9 +17,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -29,11 +35,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.WeightEntryEntity
@@ -50,6 +59,7 @@ import com.example.data.model.DateRangeFilter
 import com.example.data.model.WeightFormat
 import com.example.ui.components.WeightEntryCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import kotlinx.coroutines.delay
 
 @Composable
 fun ReportsScreen(
@@ -57,24 +67,42 @@ fun ReportsScreen(
     selectedDateKey: String,
     entries: List<WeightEntryEntity>,
     todayCount: Int,
+    nowCustomerName: String,
+    nowRateText: String,
     includePhotosInPdf: Boolean,
     isExporting: Boolean,
+    lastExportedTitle: String?,
     onSelectFilter: (DateRangeFilter) -> Unit,
+    onSaveNowDetails: (customerName: String, rateText: String) -> Unit,
     onClearNow: () -> Unit,
     onToggleIncludePhotos: (Boolean) -> Unit,
     onExportExcel: () -> Unit,
     onExportCsv: () -> Unit,
     onExportPdf: () -> Unit,
+    onShareLastExport: () -> Unit,
     onEditEntry: (WeightEntryEntity) -> Unit,
     onDeleteEntry: (WeightEntryEntity) -> Unit,
     onPhotoClick: (WeightEntryEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showClearNowConfirm by remember { mutableStateOf(false) }
+    var customerDraft by remember(nowCustomerName) { mutableStateOf(nowCustomerName) }
+    var rateDraft by remember(nowRateText) { mutableStateOf(nowRateText) }
+    var nowSavedBadge by remember { mutableStateOf(false) }
+
+    LaunchedEffect(nowSavedBadge) {
+        if (nowSavedBadge) {
+            delay(2500)
+            nowSavedBadge = false
+        }
+    }
+
     val totalGross = entries.sumOf { it.weightKg }
     val totalTare = entries.sumOf { it.tareKg }
     val totalNet = entries.sumOf { it.netWeightKg }
     val avgNet = if (entries.isNotEmpty()) totalNet / entries.size else 0.0
+    val activeNowRate = rateDraft.trim().replace(",", "").toDoubleOrNull()?.takeIf { it > 0.0 }
+    val nowTotalAmount = activeNowRate?.let { it * totalNet }
 
     LazyColumn(
         modifier = modifier
@@ -121,50 +149,141 @@ fun ReportsScreen(
             }
         }
 
-        // Now batch banner with Clear Now button (keeps Today safe!)
+        // Now batch banner with optional Customer Name, Price ₹/kg, live total & Clear Now button
         if (selectedFilter == DateRangeFilter.NOW) {
             item {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Current Batch (Now)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                            Text(
-                                text = "Clearing only resets Now. All $todayCount today entries stay safe in Today.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = { showClearNowConfirm = true },
-                            enabled = entries.isNotEmpty(),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("clear_now_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = androidx.compose.material.icons.Icons.Rounded.CleaningServices,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Current Batch (Now)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "Clear Now keeps all $todayCount entries safe in Today.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = { showClearNowConfirm = true },
+                                enabled = entries.isNotEmpty() || customerDraft.isNotBlank() || rateDraft.isNotBlank(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("clear_now_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CleaningServices,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Clear Now")
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = customerDraft,
+                            onValueChange = { customerDraft = it },
+                            label = { Text("Customer Name (optional)") },
+                            placeholder = { Text("e.g. Ramesh Traders") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.PersonOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("now_customer_name_input")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = rateDraft,
+                                onValueChange = { rateDraft = it },
+                                label = { Text("Price ₹ / kg (optional)") },
+                                prefix = { Text("₹ ") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("now_rate_input")
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Clear Now")
+                            Button(
+                                onClick = {
+                                    onSaveNowDetails(customerDraft, rateDraft)
+                                    nowSavedBadge = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .testTag("save_now_details_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (nowSavedBadge) Icons.Rounded.CheckCircle else Icons.Rounded.Save,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (nowSavedBadge) "Saved" else "Save")
+                            }
+                        }
+
+                        if (nowTotalAmount != null && activeNowRate != null) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${WeightFormat.formatWeight(totalNet, 3)} kg × ${WeightFormat.formatRate(activeNowRate)}",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = JetBrainsMonoFontFamily
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = WeightFormat.formatRupees(nowTotalAmount),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -309,9 +428,54 @@ fun ReportsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Generating report…")
                         } else {
-                            Icon(androidx.compose.material.icons.Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Export Plain CSV Spreadsheet")
+                        }
+                    }
+
+                    if (!lastExportedTitle.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Ready to share",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        text = lastExportedTitle,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
+                                Button(
+                                    onClick = onShareLastExport,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("share_last_export_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Share")
+                                }
+                            }
                         }
                     }
                 }

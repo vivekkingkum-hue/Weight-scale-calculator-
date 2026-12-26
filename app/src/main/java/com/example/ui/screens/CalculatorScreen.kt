@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -74,6 +79,8 @@ fun CalculatorScreen(
 ) {
     val haptics = LocalHapticFeedback.current
     val dailyNet = entries.sumOf { it.netWeightKg }
+    var tapeItemToDelete by remember { mutableStateOf<CalcTapeEntity?>(null) }
+    var showClearTapeConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
@@ -365,7 +372,7 @@ fun CalculatorScreen(
                     )
                 }
                 if (tape.isNotEmpty()) {
-                    TextButton(onClick = onClearTape) {
+                    TextButton(onClick = { showClearTapeConfirm = true }) {
                         Text("Clear")
                     }
                 }
@@ -427,7 +434,7 @@ fun CalculatorScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = { onDeleteTapeItem(item.id) }) {
+                        IconButton(onClick = { tapeItemToDelete = item }) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
                                 contentDescription = "Delete calculation item",
@@ -441,6 +448,44 @@ fun CalculatorScreen(
         }
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+
+    tapeItemToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { tapeItemToDelete = null },
+            title = { Text("Delete calculation?") },
+            text = { Text("Remove \"${target.expression} = ${target.result}\" from history?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteTapeItem(target.id)
+                        tapeItemToDelete = null
+                    }
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { tapeItemToDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showClearTapeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearTapeConfirm = false },
+            title = { Text("Clear all calculation history?") },
+            text = { Text("This deletes saved calculation tape items. Your weight logs are not affected.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearTape()
+                        showClearTapeConfirm = false
+                    }
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearTapeConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 

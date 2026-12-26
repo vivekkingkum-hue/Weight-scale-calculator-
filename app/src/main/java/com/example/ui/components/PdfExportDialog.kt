@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material3.Button
@@ -39,27 +42,26 @@ import androidx.compose.ui.window.Dialog
 import com.example.data.model.WeightFormat
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
-/**
- * Shown EVERY time the user taps Export PDF.
- * Rate (₹ / kg) always starts BLANK so each bill/slip can have its own optional rate.
- */
 @Composable
 fun PdfExportDialog(
     rangeLabel: String,
     entryCount: Int,
     totalNetKg: Double,
+    initialCustomerName: String,
+    initialRateText: String,
     defaultIncludePhotos: Boolean,
     defaultIncludeUpiQr: Boolean,
     savedUpiId: String,
     onDismiss: () -> Unit,
     onGeneratePdf: (
+        customerName: String,
         ratePerKg: Double?,
         includePhotos: Boolean,
         includeUpiQr: Boolean
     ) -> Unit
 ) {
-    // Deliberately starts blank on every dialog open (never persisted across exports)
-    var rateText by remember { mutableStateOf("") }
+    var customerName by remember { mutableStateOf(initialCustomerName) }
+    var rateText by remember { mutableStateOf(initialRateText) }
     var includePhotos by remember { mutableStateOf(defaultIncludePhotos) }
     var includeUpiQr by remember { mutableStateOf(defaultIncludeUpiQr && savedUpiId.isNotBlank()) }
 
@@ -77,7 +79,9 @@ fun PdfExportDialog(
                 .testTag("pdf_export_dialog")
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -102,6 +106,25 @@ fun PdfExportDialog(
                         )
                     }
                 }
+
+                // Optional Customer Name
+                OutlinedTextField(
+                    value = customerName,
+                    onValueChange = { customerName = it },
+                    label = { Text("Customer Name (optional)") },
+                    placeholder = { Text("e.g. Ramesh Traders") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.PersonOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pdf_customer_name_input")
+                )
 
                 // Optional Rate per kg input
                 OutlinedTextField(
@@ -134,6 +157,13 @@ fun PdfExportDialog(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            if (customerName.isNotBlank()) {
+                                Text(
+                                    text = "Customer: ${customerName.trim()}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
                             Text(
                                 text = "${WeightFormat.formatWeight(totalNetKg, 3)} kg × ${WeightFormat.formatRate(parsedRate)}",
                                 style = MaterialTheme.typography.bodySmall.copy(
@@ -233,6 +263,7 @@ fun PdfExportDialog(
                     Button(
                         onClick = {
                             onGeneratePdf(
+                                customerName.trim(),
                                 parsedRate,
                                 includePhotos,
                                 includeUpiQr && hasUpi
@@ -254,7 +285,7 @@ fun PdfExportDialog(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Generate PDF")
+                        Text("Share PDF")
                     }
                 }
             }

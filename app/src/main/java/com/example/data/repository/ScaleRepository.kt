@@ -124,6 +124,12 @@ class ScaleRepository(
     suspend fun setSessionStartTimestamp(timestampMs: Long) =
         preferences.setSessionStartTimestamp(timestampMs)
 
+    suspend fun setNowBatchDetails(customerName: String, ratePerKgText: String) =
+        preferences.setNowBatchDetails(customerName, ratePerKgText)
+
+    suspend fun clearNowBatch(timestampMs: Long) =
+        preferences.clearNowBatch(timestampMs)
+
     suspend fun setCameraEnabled(enabled: Boolean) = preferences.setCameraEnabled(enabled)
 
     suspend fun saveCalculatorState(expression: String, result: String, source: String) =

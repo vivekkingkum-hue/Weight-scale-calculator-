@@ -19,6 +19,8 @@ data class UserPreferences(
     val upiId: String = "",
     val upiPayeeName: String = "",
     val sessionStartTimestamp: Long = 0L,
+    val nowCustomerName: String = "",
+    val nowRatePerKg: String = "",
     val cameraEnabled: Boolean = true,
     val lastCalcExpression: String = "",
     val lastCalcResult: String = "0",
@@ -34,6 +36,8 @@ class AppPreferences(private val context: Context) {
         val UPI_ID = stringPreferencesKey("upi_id")
         val UPI_PAYEE_NAME = stringPreferencesKey("upi_payee_name")
         val SESSION_START_TS = longPreferencesKey("session_start_timestamp")
+        val NOW_CUSTOMER_NAME = stringPreferencesKey("now_customer_name")
+        val NOW_RATE_PER_KG = stringPreferencesKey("now_rate_per_kg")
         val CAMERA_ENABLED = booleanPreferencesKey("camera_enabled")
         val LAST_CALC_EXPRESSION = stringPreferencesKey("last_calc_expression")
         val LAST_CALC_RESULT = stringPreferencesKey("last_calc_result")
@@ -49,6 +53,8 @@ class AppPreferences(private val context: Context) {
             upiId = prefs[Keys.UPI_ID] ?: "",
             upiPayeeName = prefs[Keys.UPI_PAYEE_NAME] ?: "",
             sessionStartTimestamp = prefs[Keys.SESSION_START_TS] ?: 0L,
+            nowCustomerName = prefs[Keys.NOW_CUSTOMER_NAME] ?: "",
+            nowRatePerKg = prefs[Keys.NOW_RATE_PER_KG] ?: "",
             cameraEnabled = prefs[Keys.CAMERA_ENABLED] ?: true,
             lastCalcExpression = prefs[Keys.LAST_CALC_EXPRESSION] ?: "",
             lastCalcResult = prefs[Keys.LAST_CALC_RESULT] ?: "0",
@@ -83,6 +89,21 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setSessionStartTimestamp(timestampMs: Long) {
         context.dataStore.edit { it[Keys.SESSION_START_TS] = timestampMs }
+    }
+
+    suspend fun setNowBatchDetails(customerName: String, ratePerKgText: String) {
+        context.dataStore.edit {
+            it[Keys.NOW_CUSTOMER_NAME] = customerName.trim()
+            it[Keys.NOW_RATE_PER_KG] = ratePerKgText.trim()
+        }
+    }
+
+    suspend fun clearNowBatch(timestampMs: Long) {
+        context.dataStore.edit {
+            it[Keys.SESSION_START_TS] = timestampMs
+            it[Keys.NOW_CUSTOMER_NAME] = ""
+            it[Keys.NOW_RATE_PER_KG] = ""
+        }
     }
 
     suspend fun setCameraEnabled(enabled: Boolean) {
