@@ -333,7 +333,7 @@ object PdfExportEngine {
                 canvas.drawRoundRect(qrRect, 6f, 6f, whiteBg)
                 canvas.drawRoundRect(qrRect, 6f, 6f, cardBorderPaint)
 
-                val qrBitmap = QrCodeGenerator.generateQrBitmap(upiUri, sizePx = 320)
+                val qrBitmap = QrCodeGenerator.generateQrBitmap(upiUri, sizePx = 220)
                 if (qrBitmap != null) {
                     canvas.drawBitmap(
                         qrBitmap,
@@ -375,7 +375,7 @@ object PdfExportEngine {
     }
 
     private fun drawThumbnail(canvas: Canvas, path: String, left: Float, top: Float, width: Float, height: Float) {
-        val bitmap = decodeThumb(path, 96, 72) ?: return
+        val bitmap = decodeThumb(path, 84, 64) ?: return
         val src = Rect(0, 0, bitmap.width, bitmap.height)
         val dst = RectF(left, top, left + width, top + height)
         canvas.drawBitmap(bitmap, src, dst, null)
@@ -385,14 +385,17 @@ object PdfExportEngine {
     private fun decodeThumb(path: String, reqW: Int, reqH: Int): Bitmap? {
         return runCatching {
             val file = File(path)
-            if (!file.exists()) return null
+            if (!file.exists() || file.length() <= 0L) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
             var sample = 1
-            while (bounds.outHeight / sample > reqH * 2 && bounds.outWidth / sample > reqW * 2) {
+            while (bounds.outHeight / sample > reqH || bounds.outWidth / sample > reqW) {
                 sample *= 2
             }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             BitmapFactory.decodeFile(path, opts)
         }.getOrNull()
     }

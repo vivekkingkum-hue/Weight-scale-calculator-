@@ -137,6 +137,12 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
+    private val _shareEvents = MutableSharedFlow<UiEvent.ShareReport>(extraBufferCapacity = 4)
+    val shareEvents: SharedFlow<UiEvent.ShareReport> = _shareEvents.asSharedFlow()
+
+    private val _openEvents = MutableSharedFlow<UiEvent.ShareReport>(extraBufferCapacity = 4)
+    val openEvents: SharedFlow<UiEvent.ShareReport> = _openEvents.asSharedFlow()
+
     val userPrefs: StateFlow<UserPreferences> = repository.userPreferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
 
@@ -306,9 +312,12 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun shareLastExport() {
         val last = _lastExportedReport.value ?: return
-        viewModelScope.launch {
-            _events.emit(last)
-        }
+        _shareEvents.tryEmit(last)
+    }
+
+    fun openLastExport() {
+        val last = _lastExportedReport.value ?: return
+        _openEvents.tryEmit(last)
     }
 
     /**
@@ -1044,7 +1053,7 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val report = block()
                 _lastExportedReport.value = report
-                _events.emit(report)
+                _shareEvents.emit(report)
             } catch (e: Exception) {
                 _events.emit(UiEvent.Snackbar("Export failed: ${e.message ?: "unknown error"}"))
             } finally {

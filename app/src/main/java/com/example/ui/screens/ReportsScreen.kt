@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
@@ -80,6 +81,7 @@ fun ReportsScreen(
     onExportCsv: () -> Unit,
     onExportPdf: () -> Unit,
     onShareLastExport: () -> Unit,
+    onOpenLastExport: () -> Unit,
     onEditEntry: (WeightEntryEntity) -> Unit,
     onDeleteEntry: (WeightEntryEntity) -> Unit,
     onPhotoClick: (WeightEntryEntity) -> Unit,
@@ -440,14 +442,13 @@ fun ReportsScreen(
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = "Ready to share",
                                         style = MaterialTheme.typography.labelSmall,
@@ -460,20 +461,42 @@ fun ReportsScreen(
                                         maxLines = 1
                                     )
                                 }
-                                Button(
-                                    onClick = onShareLastExport,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("share_last_export_button")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Share,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Share")
+                                    OutlinedButton(
+                                        onClick = onOpenLastExport,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("open_last_export_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.OpenInNew,
+                                            contentDescription = "Open exported report",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Open")
+                                    }
+                                    Button(
+                                        onClick = onShareLastExport,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("share_last_export_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Share,
+                                            contentDescription = "Share exported report",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Share")
+                                    }
                                 }
                             }
                         }

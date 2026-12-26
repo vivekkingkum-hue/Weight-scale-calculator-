@@ -9,9 +9,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Calculate
@@ -21,6 +26,7 @@ import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -30,6 +36,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,19 +44,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.DecimalMode
 import com.example.data.model.WeightFormat
 import com.example.data.model.WeightUnit
 import com.example.export.ShareHelper
+import com.example.export.ShareOutcome
 import com.example.ui.AppTab
 import com.example.ui.ScaleSnapViewModel
 import com.example.ui.UiEvent
+import kotlinx.coroutines.launch
 import com.example.ui.components.EditEntryDialog
 import com.example.ui.components.HybridReviewDialog
 import com.example.ui.components.ManualAddDialog
@@ -134,24 +148,53 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
         viewModel.selectTab(AppTab.SCAN)
     }
 
+    // Snackbar notices run in child coroutines so they never block other events
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
                 is UiEvent.Snackbar -> {
-                    val result = snackbarHostState.showSnackbar(
-                        message = event.message,
-                        actionLabel = event.actionLabel,
-                        duration = SnackbarDuration.Short
-                    )
-                    if (result == SnackbarResult.ActionPerformed && event.undoEntryId != null) {
-                        viewModel.undoEntryById(event.undoEntryId)
+                    launch {
+                        val result = snackbarHostState.showSnackbar(
+                            message = event.message,
+                            actionLabel = event.actionLabel,
+                            duration = SnackbarDuration.Short
+                        )
+                        if (result == SnackbarResult.ActionPerformed && event.undoEntryId != null) {
+                            viewModel.undoEntryById(event.undoEntryId)
+                        }
                     }
                 }
                 is UiEvent.ShareReport -> {
-                    val shared = ShareHelper.shareFile(context, event.file, event.mimeType, event.title)
-                    if (!shared) {
-                        snackbarHostState.showSnackbar("Saved report, but no share app was found on this device.")
+                    val outcome = ShareHelper.shareFile(context, event.file, event.mimeType, event.title)
+                    if (outcome is ShareOutcome.Failed) {
+                        launch {
+                            snackbarHostState.showSnackbar(outcome.message)
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    // Dedicated instant Share collector (never delayed by any active Snackbar)
+    LaunchedEffect(Unit) {
+        viewModel.shareEvents.collect { event ->
+            val outcome = ShareHelper.shareFile(context, event.file, event.mimeType, event.title)
+            if (outcome is ShareOutcome.Failed) {
+                launch {
+                    snackbarHostState.showSnackbar(outcome.message)
+                }
+            }
+        }
+    }
+
+    // Dedicated instant Open collector (never delayed by any active Snackbar)
+    LaunchedEffect(Unit) {
+        viewModel.openEvents.collect { event ->
+            val outcome = ShareHelper.openFile(context, event.file, event.mimeType, event.title)
+            if (outcome is ShareOutcome.Failed) {
+                launch {
+                    snackbarHostState.showSnackbar(outcome.message)
                 }
             }
         }
@@ -269,6 +312,7 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                     onExportCsv = { viewModel.exportCsvReport() },
                     onExportPdf = { viewModel.openPdfExportDialog() },
                     onShareLastExport = { viewModel.shareLastExport() },
+                    onOpenLastExport = { viewModel.openLastExport() },
                     onEditEntry = { viewModel.openEditDialog(it) },
                     onDeleteEntry = { entryPendingDelete = it },
                     onPhotoClick = { viewModel.openPhotoPreview(it) }
@@ -418,5 +462,44 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                 }
             }
         )
+    }
+
+    if (isExporting) {
+        Dialog(
+            onDismissRequest = {},
+            properties = DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            )
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("export_progress_dialog")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    CircularProgressIndicator(strokeWidth = 3.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Preparing report…",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Share sheet will open automatically",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
     }
 }
