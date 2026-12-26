@@ -116,6 +116,16 @@ class ScaleRepository(
 
     suspend fun setIncludePhotosInPdf(include: Boolean) = preferences.setIncludePhotosInPdf(include)
 
+    suspend fun setIncludeUpiQrInPdf(include: Boolean) = preferences.setIncludeUpiQrInPdf(include)
+
+    suspend fun setUpiDetails(upiId: String, payeeName: String) =
+        preferences.setUpiDetails(upiId, payeeName)
+
+    suspend fun setSessionStartTimestamp(timestampMs: Long) =
+        preferences.setSessionStartTimestamp(timestampMs)
+
+    suspend fun setCameraEnabled(enabled: Boolean) = preferences.setCameraEnabled(enabled)
+
     suspend fun saveCalculatorState(expression: String, result: String, source: String) =
         preferences.saveCalculatorState(expression, result, source)
 

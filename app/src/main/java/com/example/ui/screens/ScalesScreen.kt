@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,6 +53,7 @@ import com.example.data.local.ScaleProfileEntity
 import com.example.data.model.DecimalMode
 import com.example.data.model.ScalePreset
 import com.example.data.model.WeightUnit
+import com.example.export.QrCodeGenerator
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
@@ -59,6 +61,8 @@ fun ScalesScreen(
     profiles: List<ScaleProfileEntity>,
     activeProfile: ScaleProfileEntity,
     businessName: String,
+    upiId: String,
+    upiPayeeName: String,
     storageText: String,
     photoCount: Int,
     onSelectProfile: (Long) -> Unit,
@@ -69,12 +73,16 @@ fun ScalesScreen(
     onDeleteProfile: (ScaleProfileEntity) -> Unit,
     onClearLearnedRules: (ScaleProfileEntity) -> Unit,
     onSaveBusinessName: (String) -> Unit,
+    onSaveUpiDetails: (upiId: String, payeeName: String) -> Unit,
     onCleanupPhotos: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var showCleanupConfirm by remember { mutableStateOf(false) }
     var headerDraft by remember(businessName) { mutableStateOf(businessName) }
+    var upiDraft by remember(upiId) { mutableStateOf(upiId) }
+    var payeeDraft by remember(upiPayeeName) { mutableStateOf(upiPayeeName) }
+    var upiError by remember { mutableStateOf<String?>(null) }
 
     val activeDecimal = DecimalMode.fromName(activeProfile.decimalMode)
     val activePreset = ScalePreset.fromName(activeProfile.presetType)
@@ -331,6 +339,85 @@ fun ScalesScreen(
                         Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Save Header")
+                    }
+                }
+            }
+        }
+
+        // Saved UPI Payment ID Card (for PDF Payment QR)
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCode2,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "UPI Payment QR (PDF Bills)",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    Text(
+                        text = "Save your UPI ID once to automatically print a scannable payment QR inside PDF slips.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = upiDraft,
+                        onValueChange = {
+                            upiDraft = it
+                            upiError = null
+                        },
+                        label = { Text("UPI ID") },
+                        placeholder = { Text("e.g. yourshop@upi") },
+                        isError = upiError != null,
+                        supportingText = upiError?.let { err -> { Text(err) } },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("upi_id_input")
+                    )
+                    OutlinedTextField(
+                        value = payeeDraft,
+                        onValueChange = { payeeDraft = it },
+                        label = { Text("Payee Name (optional)") },
+                        placeholder = { Text("Shown inside GPay / PhonePe / Paytm") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("upi_payee_input")
+                    )
+                    Button(
+                        onClick = {
+                            val trimmed = upiDraft.trim()
+                            if (trimmed.isNotEmpty() && !QrCodeGenerator.isValidUpiId(trimmed)) {
+                                upiError = "Enter a valid UPI ID like name@okaxis or shop@upi"
+                            } else {
+                                onSaveUpiDetails(trimmed, payeeDraft.trim())
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .testTag("save_upi_button")
+                    ) {
+                        Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Save UPI")
                     }
                 }
             }

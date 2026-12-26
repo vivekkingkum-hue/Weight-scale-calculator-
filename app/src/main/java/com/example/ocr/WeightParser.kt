@@ -6,6 +6,12 @@ import com.example.data.model.WeightUnit
 import java.math.BigDecimal
 import java.math.RoundingMode
 
+data class OcrElementBox(
+    val text: String,
+    val height: Int,
+    val width: Int
+)
+
 data class ParsedWeightResult(
     val rawText: String,
     val matchedToken: String,
@@ -21,7 +27,7 @@ data class ParsedWeightResult(
 object WeightParser {
     private val ignoredWords = setOf(
         "tare", "zero", "hold", "stable", "net", "gross", "pcs", "count",
-        "max", "min", "unit", "mode", "cal", "err", "low", "bat", "price", "total"
+        "max", "min", "unit", "mode", "cal", "err", "low", "bat", "price", "total", "cap"
     )
 
     private val defaultLookalikes = mapOf(
@@ -39,30 +45,67 @@ object WeightParser {
         decimalMode: DecimalMode,
         defaultUnit: WeightUnit,
         customReplacements: Map<Char, Char> = emptyMap()
+    ): ParsedWeightResult? = parseWithLayout(
+        rawText = rawText,
+        elements = emptyList(),
+        decimalMode = decimalMode,
+        defaultUnit = defaultUnit,
+        customReplacements = customReplacements
+    )
+
+    /**
+     * Parses OCR text while preferring the tallest/largest bounding-box digits
+     * (the main LED/LCD weight readout) over small printed labels like "MAX 100kg" or "d=5g".
+     */
+    fun parseWithLayout(
+        rawText: String,
+        elements: List<OcrElementBox>,
+        decimalMode: DecimalMode,
+        defaultUnit: WeightUnit,
+        customReplacements: Map<Char, Char> = emptyMap()
     ): ParsedWeightResult? {
-        if (rawText.isBlank()) return null
+        if (rawText.isBlank() && elements.isEmpty()) return null
 
         val detectedUnit = WeightUnit.detectFromText(rawText) ?: defaultUnit
+        val maxElementHeight = elements.maxOfOrNull { it.height }?.coerceAtLeast(1) ?: 1
 
-        // Break OCR output into candidate tokens while preserving decimal dots/commas
+        data class RawCandidate(
+            val text: String,
+            val heightRatio: Float
+        )
+
+        val elementCandidates = elements.map { el ->
+            RawCandidate(
+                text = el.text.trim().trim(':', ';', '(', ')', '-', '_'),
+                heightRatio = (el.height.toFloat() / maxElementHeight).coerceIn(0f, 1f)
+            )
+        }.filter { it.text.isNotEmpty() }
+
         val tokens = rawText
             .replace('\n', ' ')
             .replace('\r', ' ')
             .split(Regex("\\s+"))
             .map { it.trim().trim(':', ';', '(', ')', '-', '_') }
             .filter { it.isNotEmpty() }
+            .map { RawCandidate(it, 0.5f) }
 
-        // Also generate merged lines for displays where OCR inserts spaces between digits (e.g. "1 2 3 4 5")
         val lineCandidates = rawText
             .split('\n', '\r')
             .map { line ->
-                line.replace(Regex("(?i)\\b(kg|kgs|kilo|lb|lbs|gm|g|grams?|tare|zero|hold|net|gross)\\b"), "")
+                line.replace(Regex("(?i)\\b(kg|kgs|kilo|lb|lbs|gm|g|grams?|tare|zero|hold|net|gross|max|min|cap)\\b"), "")
                     .replace(" ", "")
                     .trim()
             }
             .filter { it.length in 2..10 }
+            .map { RawCandidate(it, 0.55f) }
 
-        val allCandidates = (tokens + lineCandidates).distinct()
+        val bestHeightByToken = mutableMapOf<String, Float>()
+        (elementCandidates + tokens + lineCandidates).forEach { cand ->
+            val prev = bestHeightByToken[cand.text]
+            if (prev == null || cand.heightRatio > prev) {
+                bestHeightByToken[cand.text] = cand.heightRatio
+            }
+        }
 
         data class ScoredCandidate(
             val raw: String,
@@ -72,7 +115,7 @@ object WeightParser {
             val hadReplacements: Boolean
         )
 
-        val scored = allCandidates.mapNotNull { token ->
+        val scored = bestHeightByToken.entries.mapNotNull { (token, heightRatio) ->
             val lower = token.lowercase()
             if (lower in ignoredWords) return@mapNotNull null
 
@@ -105,7 +148,6 @@ object WeightParser {
 
             if (digitCount == 0) return@mapNotNull null
             if (alphaNoise > 0 && alphaNoise >= digitCount) return@mapNotNull null
-            // Reject tokens that are mostly substituted letters with only 0-1 real digits
             if (replacedCount > digitCount && digitCount < 2) return@mapNotNull null
 
             val normalized = collapseDots(sb.toString())
@@ -118,7 +160,13 @@ object WeightParser {
             if (token.lowercase().endsWith("kg") || token.lowercase().endsWith("g") || token.lowercase().endsWith("lb")) {
                 score += 18
             }
-            // Penalize date/time-like strings or heavy substitutions
+
+            // Strongly favor large primary display digits when bounding-box layout is available
+            if (elements.isNotEmpty()) {
+                score += (heightRatio * 45).toInt()
+                if (heightRatio < 0.35f) score -= 25
+            }
+
             score -= replacedCount * 6
             score -= alphaNoise * 8
             if (Regex("^\\d{4}$").matches(digits) && (digits.startsWith("202") || digits.startsWith("199"))) {
@@ -186,12 +234,10 @@ object WeightParser {
 
         val fixed = decimalMode.digitsAfterDecimal
         return if (fixed == null) {
-            // AUTO_DOT mode
             val parsed = normalizedWithDot.toDoubleOrNull() ?: cleanDigits.toDoubleOrNull() ?: 0.0
             val used = (dotDecimals ?: 0).coerceIn(0, 4)
             Triple(parsed, used, !hasDot && cleanDigits.length >= 4)
         } else {
-            // Fixed decimal placement mode (default FIXED_3: last 3 digits after decimal)
             val ambiguous = dotDecimals != null && dotDecimals != fixed
             val value = shiftDecimalLeft(cleanDigits, fixed)
             Triple(value, fixed, ambiguous)

@@ -67,9 +67,11 @@ fun ScanScreen(
     selectedDateKey: String,
     entries: List<WeightEntryEntity>,
     activeProfile: ScaleProfileEntity,
+    cameraEnabled: Boolean,
     isScanning: Boolean,
     batchProgress: String?,
     lastSavedEntry: WeightEntryEntity?,
+    onToggleCamera: (Boolean) -> Unit,
     onCaptureBitmap: (Bitmap) -> Unit,
     onPickGallery: () -> Unit,
     onManualAdd: () -> Unit,
@@ -110,7 +112,7 @@ fun ScanScreen(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Offline OCR · Auto-saved locally",
+                        text = "Hybrid OCR + AI · Auto-saved locally",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
@@ -169,8 +171,10 @@ fun ScanScreen(
             CompactScannerCard(
                 profileLabel = activeProfile.name,
                 decimalLabel = decimalMode.shortLabel,
+                cameraEnabled = cameraEnabled,
                 isScanning = isScanning,
                 batchProgress = batchProgress,
+                onToggleCamera = onToggleCamera,
                 onCaptureBitmap = onCaptureBitmap,
                 onPickGallery = onPickGallery,
                 onManualAdd = onManualAdd

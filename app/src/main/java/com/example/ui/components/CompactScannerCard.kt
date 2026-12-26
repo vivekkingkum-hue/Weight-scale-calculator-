@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,8 +86,10 @@ import com.example.ui.theme.ScannerBracket
 fun CompactScannerCard(
     profileLabel: String,
     decimalLabel: String,
+    cameraEnabled: Boolean,
     isScanning: Boolean,
     batchProgress: String?,
+    onToggleCamera: (Boolean) -> Unit,
     onCaptureBitmap: (Bitmap) -> Unit,
     onPickGallery: () -> Unit,
     onManualAdd: () -> Unit,
@@ -116,9 +119,12 @@ fun CompactScannerCard(
         if (!granted) permissionDeniedOnce = true
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(cameraEnabled, hasCameraPermission) {
         onDispose {
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
+            torchEnabled = false
+            cameraRef = null
+            previewViewRef = null
             runCatching {
                 ProcessCameraProvider.getInstance(context).get().unbindAll()
             }
@@ -143,19 +149,23 @@ fun CompactScannerCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(if (hasCameraPermission && !cameraUnavailable) ScannerBracket else Color.Gray)
+                            .background(
+                                if (cameraEnabled && hasCameraPermission && !cameraUnavailable) ScannerBracket else Color.Gray
+                            )
                     )
                     Text(
                         text = profileLabel,
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White,
-                        maxLines = 1
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -173,8 +183,8 @@ fun CompactScannerCard(
                     }
                 }
 
-                if (hasCameraPermission && !cameraUnavailable) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (cameraEnabled && hasCameraPermission && !cameraUnavailable) {
                         IconButton(
                             onClick = {
                                 zoomedIn = !zoomedIn
@@ -206,6 +216,26 @@ fun CompactScannerCard(
                             )
                         }
                     }
+
+                    IconButton(
+                        onClick = {
+                            val next = !cameraEnabled
+                            if (!next) {
+                                runCatching { cameraRef?.cameraControl?.enableTorch(false) }
+                                torchEnabled = false
+                                zoomedIn = false
+                            }
+                            onToggleCamera(next)
+                        },
+                        modifier = Modifier.testTag("scanner_camera_power_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (cameraEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                            contentDescription = if (cameraEnabled) "Turn camera off" else "Turn camera on",
+                            tint = if (cameraEnabled) ScannerBracket else Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 
@@ -221,6 +251,43 @@ fun CompactScannerCard(
                 contentAlignment = Alignment.Center
             ) {
                 when {
+                    !cameraEnabled -> {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VideocamOff,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.7f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = "Camera is Off — saves battery. Use Gallery or + Key below.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center
+                            )
+                            Button(
+                                onClick = { onToggleCamera(true) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ScannerBracket,
+                                    contentColor = ScannerBezel
+                                ),
+                                modifier = Modifier.testTag("turn_camera_on_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Videocam,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Turn Camera On")
+                            }
+                        }
+                    }
+
                     !hasCameraPermission -> {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -363,6 +430,10 @@ fun CompactScannerCard(
             ) {
                 Button(
                     onClick = {
+                        if (!cameraEnabled) {
+                            onToggleCamera(true)
+                            return@Button
+                        }
                         if (!hasCameraPermission) {
                             permissionLauncher.launch(Manifest.permission.CAMERA)
                             return@Button
@@ -389,13 +460,17 @@ fun CompactScannerCard(
                         .testTag("scan_and_save_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CenterFocusStrong,
+                        imageVector = if (cameraEnabled) Icons.Rounded.CenterFocusStrong else Icons.Rounded.Videocam,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (cameraUnavailable) "Pick Photo & Scan" else stringResource(R.string.scanner_capture_save),
+                        text = when {
+                            !cameraEnabled -> "Camera On"
+                            cameraUnavailable -> "Pick Photo & Scan"
+                            else -> stringResource(R.string.scanner_capture_save)
+                        },
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1
                     )

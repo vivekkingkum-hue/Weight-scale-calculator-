@@ -32,7 +32,11 @@ object PdfExportEngine {
         rangeLabel: String,
         entries: List<WeightEntryEntity>,
         calcTape: List<CalcTapeEntity>,
-        includePhotos: Boolean
+        includePhotos: Boolean,
+        ratePerKg: Double? = null,
+        upiId: String = "",
+        upiPayeeName: String = "",
+        includeUpiQr: Boolean = false
     ): File = withContext(Dispatchers.IO) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
@@ -42,6 +46,9 @@ object PdfExportEngine {
         val totalGross = sorted.sumOf { it.weightKg }
         val totalTare = sorted.sumOf { it.tareKg }
         val totalNet = sorted.sumOf { it.netWeightKg }
+        val hasRate = ratePerKg != null && ratePerKg > 0.0
+        val totalAmount = if (hasRate) totalNet * ratePerKg!! else null
+        val shouldDrawQr = includeUpiQr && upiId.isNotBlank()
 
         val pdf = PdfDocument()
         var pageNumber = 1
@@ -66,6 +73,9 @@ object PdfExportEngine {
         }
         val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#F5F6F3")
+        }
+        val tealBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E6F2F0")
         }
         val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#DCE1DB")
@@ -105,7 +115,7 @@ object PdfExportEngine {
             strokeWidth = 0.8f
         }
 
-        // Draw report banner
+        // Report banner
         val bannerRect = RectF(MARGIN, MARGIN, PAGE_WIDTH - MARGIN, MARGIN + 72f)
         canvas.drawRoundRect(bannerRect, 10f, 10f, headerBgPaint)
         canvas.drawRoundRect(
@@ -158,14 +168,14 @@ object PdfExportEngine {
             return topY + 24f
         }
 
-        fun finishAndStartNewPage(): Float {
+        fun finishAndStartNewPage(withHeader: Boolean = true): Float {
             canvas.drawText("Page $pageNumber", PAGE_WIDTH - MARGIN - 40f, PAGE_HEIGHT - 18f, labelPaint)
             pdf.finishPage(page)
             pageNumber++
             pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
             page = pdf.startPage(pageInfo)
             canvas = page.canvas
-            return drawTableHeader(MARGIN)
+            return if (withHeader) drawTableHeader(MARGIN) else MARGIN
         }
 
         y = drawTableHeader(y)
@@ -173,7 +183,7 @@ object PdfExportEngine {
 
         sorted.forEachIndexed { index, entry ->
             if (y + rowHeight > PAGE_HEIGHT - 65f) {
-                y = finishAndStartNewPage()
+                y = finishAndStartNewPage(withHeader = true)
             }
             if (index % 2 == 1) {
                 canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + rowHeight, cardBgPaint)
@@ -204,8 +214,8 @@ object PdfExportEngine {
         }
 
         // Grand Total Bar
-        if (y + 34f > PAGE_HEIGHT - 45f) {
-            y = finishAndStartNewPage()
+        if (y + 38f > PAGE_HEIGHT - 45f) {
+            y = finishAndStartNewPage(withHeader = false)
         }
         y += 6f
         canvas.drawRoundRect(RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + 28f), 6f, 6f, headerBgPaint)
@@ -222,7 +232,106 @@ object PdfExportEngine {
             y + 18f,
             Paint(totalWhiteMono).apply { color = Color.parseColor("#FF9E3D") }
         )
-        y += 44f
+        y += 40f
+
+        // Billing + UPI Payment QR Summary Section
+        if (hasRate || shouldDrawQr) {
+            val sectionHeight = if (shouldDrawQr) 128f else 66f
+            if (y + sectionHeight > PAGE_HEIGHT - 36f) {
+                y = finishAndStartNewPage(withHeader = false)
+            }
+            val boxRect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + sectionHeight)
+            canvas.drawRoundRect(boxRect, 10f, 10f, tealBgPaint)
+            canvas.drawRoundRect(boxRect, 10f, 10f, cardBorderPaint)
+
+            val textMaxX = if (shouldDrawQr) PAGE_WIDTH - MARGIN - 125f else PAGE_WIDTH - MARGIN - 16f
+            val sectionTitlePaint = Paint(bodyPaint).apply {
+                textSize = 10f
+                color = Color.parseColor("#0E6B64")
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val bigAmountPaint = Paint(valuePaint).apply {
+                textSize = 20f
+                color = Color.parseColor("#18252D")
+            }
+
+            if (hasRate && totalAmount != null) {
+                canvas.drawText("BILLING SUMMARY", MARGIN + 16f, y + 20f, sectionTitlePaint)
+                canvas.drawText(
+                    "Net Weight: ${WeightFormat.formatWeight(totalNet, 3)} kg  ×  Rate: ${WeightFormat.formatRate(ratePerKg!!)}",
+                    MARGIN + 16f,
+                    y + 38f,
+                    monoPaint
+                )
+                canvas.drawText(
+                    "TOTAL PAYABLE:  ${WeightFormat.formatRupees(totalAmount)}",
+                    MARGIN + 16f,
+                    y + 62f,
+                    bigAmountPaint
+                )
+            } else {
+                canvas.drawText("UPI PAYMENT", MARGIN + 16f, y + 24f, sectionTitlePaint)
+                canvas.drawText(
+                    "Total Net Weight: ${WeightFormat.formatWeight(totalNet, 3)} kg",
+                    MARGIN + 16f,
+                    y + 46f,
+                    monoBoldPaint
+                )
+                canvas.drawText(
+                    "Enter amount in your UPI app when paying.",
+                    MARGIN + 16f,
+                    y + 64f,
+                    labelPaint
+                )
+            }
+
+            if (shouldDrawQr) {
+                val payeeLabel = upiPayeeName.trim().ifEmpty { businessName }
+                val upiUri = QrCodeGenerator.buildUpiUri(
+                    upiId = upiId,
+                    payeeName = payeeLabel,
+                    amountRupees = totalAmount,
+                    note = "$businessName ($rangeLabel)"
+                )
+                val infoY = if (hasRate) y + 84f else y + 86f
+                canvas.drawText(
+                    "Scan & Pay via any UPI app (GPay / PhonePe / Paytm)",
+                    MARGIN + 16f,
+                    infoY,
+                    bodyPaint
+                )
+                val truncatedPayee = "Payee: $payeeLabel".let {
+                    if (it.length > 42) it.take(40) + "…" else it
+                }
+                canvas.drawText(truncatedPayee, MARGIN + 16f, infoY + 15f, labelPaint)
+                val truncatedUpi = "UPI ID: ${upiId.trim()}".let {
+                    if (it.length > 44) it.take(42) + "…" else it
+                }
+                canvas.drawText(truncatedUpi, MARGIN + 16f, infoY + 29f, monoPaint)
+
+                val qrSize = 98f
+                val qrLeft = PAGE_WIDTH - MARGIN - qrSize - 14f
+                val qrTop = y + (sectionHeight - qrSize) / 2f
+                val qrRect = RectF(qrLeft - 4f, qrTop - 4f, qrLeft + qrSize + 4f, qrTop + qrSize + 4f)
+                val whiteBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+                canvas.drawRoundRect(qrRect, 6f, 6f, whiteBg)
+                canvas.drawRoundRect(qrRect, 6f, 6f, cardBorderPaint)
+
+                val qrBitmap = QrCodeGenerator.generateQrBitmap(upiUri, sizePx = 320)
+                if (qrBitmap != null) {
+                    canvas.drawBitmap(
+                        qrBitmap,
+                        Rect(0, 0, qrBitmap.width, qrBitmap.height),
+                        RectF(qrLeft, qrTop, qrLeft + qrSize, qrTop + qrSize),
+                        null
+                    )
+                    qrBitmap.recycle()
+                }
+            }
+            y += sectionHeight + 16f
+            @Suppress("UNUSED_VARIABLE")
+            val unused = textMaxX
+        }
 
         // Optional recent calculations section
         if (calcTape.isNotEmpty() && y + 48f < PAGE_HEIGHT - 45f) {

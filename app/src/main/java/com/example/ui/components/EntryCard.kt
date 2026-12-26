@@ -213,6 +213,18 @@ private fun StatusPill(confidence: OcrConfidence, isDuplicate: Boolean) {
             Icons.Outlined.WarningAmber,
             "Dup"
         )
+        confidence == OcrConfidence.VERIFIED_HYBRID -> Quad(
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+            Icons.Rounded.CheckCircle,
+            "OCR+AI"
+        )
+        confidence == OcrConfidence.AI_ONLY -> Quad(
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+            Icons.Rounded.CheckCircle,
+            "AI"
+        )
         confidence == OcrConfidence.MEDIUM -> Quad(
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer,

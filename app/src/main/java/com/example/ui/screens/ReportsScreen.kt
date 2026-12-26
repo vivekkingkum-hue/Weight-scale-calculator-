@@ -17,10 +17,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,7 +32,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -50,9 +56,11 @@ fun ReportsScreen(
     selectedFilter: DateRangeFilter,
     selectedDateKey: String,
     entries: List<WeightEntryEntity>,
+    todayCount: Int,
     includePhotosInPdf: Boolean,
     isExporting: Boolean,
     onSelectFilter: (DateRangeFilter) -> Unit,
+    onClearNow: () -> Unit,
     onToggleIncludePhotos: (Boolean) -> Unit,
     onExportExcel: () -> Unit,
     onExportCsv: () -> Unit,
@@ -62,6 +70,7 @@ fun ReportsScreen(
     onPhotoClick: (WeightEntryEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showClearNowConfirm by remember { mutableStateOf(false) }
     val totalGross = entries.sumOf { it.weightKg }
     val totalTare = entries.sumOf { it.tareKg }
     val totalNet = entries.sumOf { it.netWeightKg }
@@ -108,6 +117,56 @@ fun ReportsScreen(
                         label = { Text(label) },
                         modifier = Modifier.testTag("report_filter_${filter.name.lowercase()}")
                     )
+                }
+            }
+        }
+
+        // Now batch banner with Clear Now button (keeps Today safe!)
+        if (selectedFilter == DateRangeFilter.NOW) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Current Batch (Now)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Clearing only resets Now. All $todayCount today entries stay safe in Today.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { showClearNowConfirm = true },
+                            enabled = entries.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("clear_now_button")
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Rounded.CleaningServices,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Clear Now")
+                        }
+                    }
                 }
             }
         }
@@ -212,7 +271,7 @@ fun ReportsScreen(
                                 .height(50.dp)
                                 .testTag("export_excel_button")
                         ) {
-                            Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(androidx.compose.material.icons.Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.export_excel))
                         }
@@ -230,7 +289,7 @@ fun ReportsScreen(
                                 .height(50.dp)
                                 .testTag("export_pdf_button")
                         ) {
-                            Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(androidx.compose.material.icons.Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.export_pdf))
                         }
@@ -250,7 +309,7 @@ fun ReportsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Generating report…")
                         } else {
-                            Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(androidx.compose.material.icons.Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Export Plain CSV Spreadsheet")
                         }
@@ -298,6 +357,34 @@ fun ReportsScreen(
         }
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+
+    if (showClearNowConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearNowConfirm = false },
+            title = { Text("Clear current Now batch?") },
+            text = {
+                Text(
+                    "This starts a fresh empty Now list for your next bill/customer. None of your data is deleted — all entries remain safely stored in Today and History."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearNow()
+                        showClearNowConfirm = false
+                    },
+                    modifier = Modifier.testTag("confirm_clear_now_button")
+                ) {
+                    Text("Clear Now")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearNowConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

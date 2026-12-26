@@ -17,6 +17,11 @@ import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
 
+private data class MlKitScanOutput(
+    val fullText: String,
+    val elements: List<OcrElementBox>
+)
+
 class ScaleOcrProcessor {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
@@ -31,24 +36,41 @@ class ScaleOcrProcessor {
 
         // Pass 1: Enhanced display-specific bitmap (great for glowing LED / low-contrast LCD)
         val enhanced = preprocessForScale(bitmap, preset, profile.contrastBoost)
-        val enhancedText = runMlKit(enhanced)
-        val enhancedResult = WeightParser.parse(enhancedText, decimalMode, defaultUnit, replacements)
+        val enhancedScan = runMlKit(enhanced)
+        val enhancedResult = WeightParser.parseWithLayout(
+            rawText = enhancedScan.fullText,
+            elements = enhancedScan.elements,
+            decimalMode = decimalMode,
+            defaultUnit = defaultUnit,
+            customReplacements = replacements
+        )
         if (enhanced != bitmap && !enhanced.isRecycled) {
             enhanced.recycle()
         }
 
         // Pass 2: Raw cropped bitmap (often best for crisp printed slips and clean LCDs)
-        val rawText = runMlKit(bitmap)
-        val rawResult = WeightParser.parse(rawText, decimalMode, defaultUnit, replacements)
+        val rawScan = runMlKit(bitmap)
+        val rawResult = WeightParser.parseWithLayout(
+            rawText = rawScan.fullText,
+            elements = rawScan.elements,
+            decimalMode = decimalMode,
+            defaultUnit = defaultUnit,
+            customReplacements = replacements
+        )
 
-        // Choose the stronger result
         val chosen = pickBest(enhancedResult, rawResult)
         if (chosen != null) return@withContext chosen
 
         // Pass 3: Inverted high-contrast pass for dark-background displays not yet caught
         val inverted = preprocessInverted(bitmap)
-        val invertedText = runMlKit(inverted)
-        val invertedResult = WeightParser.parse(invertedText, decimalMode, defaultUnit, replacements)
+        val invertedScan = runMlKit(inverted)
+        val invertedResult = WeightParser.parseWithLayout(
+            rawText = invertedScan.fullText,
+            elements = invertedScan.elements,
+            decimalMode = decimalMode,
+            defaultUnit = defaultUnit,
+            customReplacements = replacements
+        )
         if (inverted != bitmap && !inverted.isRecycled) {
             inverted.recycle()
         }
@@ -63,16 +85,44 @@ class ScaleOcrProcessor {
         return if (a.digitsOnly.length >= b.digitsOnly.length) a else b
     }
 
-    private suspend fun runMlKit(bitmap: Bitmap): String = suspendCancellableCoroutine { cont ->
-        val image = InputImage.fromBitmap(bitmap, 0)
-        recognizer.process(image)
-            .addOnSuccessListener { visionText ->
-                if (cont.isActive) cont.resume(visionText.text ?: "")
-            }
-            .addOnFailureListener {
-                if (cont.isActive) cont.resume("")
-            }
-    }
+    private suspend fun runMlKit(bitmap: Bitmap): MlKitScanOutput =
+        suspendCancellableCoroutine { cont ->
+            val image = InputImage.fromBitmap(bitmap, 0)
+            recognizer.process(image)
+                .addOnSuccessListener { visionText ->
+                    val boxes = mutableListOf<OcrElementBox>()
+                    for (block in visionText.textBlocks) {
+                        for (line in block.lines) {
+                            val lineBox = line.boundingBox
+                            if (lineBox != null && line.text.isNotBlank()) {
+                                boxes.add(
+                                    OcrElementBox(
+                                        text = line.text,
+                                        height = lineBox.height(),
+                                        width = lineBox.width()
+                                    )
+                                )
+                            }
+                            for (el in line.elements) {
+                                val b = el.boundingBox ?: continue
+                                boxes.add(
+                                    OcrElementBox(
+                                        text = el.text,
+                                        height = b.height(),
+                                        width = b.width()
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    if (cont.isActive) {
+                        cont.resume(MlKitScanOutput(visionText.text ?: "", boxes))
+                    }
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(MlKitScanOutput("", emptyList()))
+                }
+        }
 
     private fun preprocessForScale(
         source: Bitmap,

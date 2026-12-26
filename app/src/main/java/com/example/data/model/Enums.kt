@@ -91,7 +91,9 @@ enum class ScalePreset(val title: String, val description: String, val defaultCo
 }
 
 enum class OcrConfidence(val label: String) {
+    VERIFIED_HYBRID("OCR+AI"),
     HIGH("Verified"),
+    AI_ONLY("AI"),
     MEDIUM("Check"),
     MANUAL("Manual");
 
@@ -102,6 +104,7 @@ enum class OcrConfidence(val label: String) {
 }
 
 enum class DateRangeFilter(val label: String) {
+    NOW("Now"),
     TODAY("Today"),
     LAST_7("7 Days"),
     LAST_30("30 Days"),
@@ -128,6 +131,17 @@ object WeightFormat {
 
     fun formatKgWithUnit(kg: Double, decimals: Int = 3): String =
         "${formatWeight(kg, decimals)} kg"
+
+    fun formatRupees(amount: Double): String {
+        val rounded = BigDecimal.valueOf(amount).setScale(2, RoundingMode.HALF_UP)
+        val indiaFormat = DecimalFormat("#,##0.00", symbols)
+        return "₹${indiaFormat.format(rounded)}"
+    }
+
+    fun formatRate(rate: Double): String {
+        val bd = BigDecimal.valueOf(rate).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros()
+        return "₹${bd.toPlainString()}/kg"
+    }
 
     fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 

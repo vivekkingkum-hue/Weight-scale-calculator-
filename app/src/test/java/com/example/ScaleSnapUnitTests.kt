@@ -90,4 +90,73 @@ class ScaleSnapUnitTests {
 
         assertTrue(CalculatorEngine.evaluate("10 ÷ 0").isFailure)
     }
+
+    @Test
+    fun weightParser_layoutRanking_prefersTallestLedDigitsOverSmallSticker() {
+        val elements = listOf(
+            com.example.ocr.OcrElementBox(text = "MAX 100kg", height = 18, width = 90),
+            com.example.ocr.OcrElementBox(text = "100", height = 18, width = 30),
+            com.example.ocr.OcrElementBox(text = "12.450", height = 120, width = 280)
+        )
+        val parsed = WeightParser.parseWithLayout(
+            rawText = "MAX 100kg\n12.450 kg",
+            elements = elements,
+            decimalMode = DecimalMode.FIXED_3,
+            defaultUnit = WeightUnit.KG
+        )
+        assertNotNull(parsed)
+        assertEquals(12.450, parsed!!.weightKg, 0.0001)
+    }
+
+    @Test
+    fun hybridResolver_handlesMatchMismatchSingleAndBothFailed() {
+        val r12345 = WeightParser.parse("12345", DecimalMode.FIXED_3, WeightUnit.KG)!!
+        val r12340 = WeightParser.parse("12340", DecimalMode.FIXED_3, WeightUnit.KG)!!
+
+        val match = com.example.ocr.HybridWeightResolver.resolve(r12345, r12345, null)
+        assertEquals(com.example.ocr.HybridStatus.MATCH, match.status)
+
+        val mismatch = com.example.ocr.HybridWeightResolver.resolve(r12345, r12340, null)
+        assertEquals(com.example.ocr.HybridStatus.MISMATCH, mismatch.status)
+
+        val ocrOnly = com.example.ocr.HybridWeightResolver.resolve(r12345, null, "Offline")
+        assertEquals(com.example.ocr.HybridStatus.OCR_ONLY, ocrOnly.status)
+
+        val aiOnly = com.example.ocr.HybridWeightResolver.resolve(null, r12340, null)
+        assertEquals(com.example.ocr.HybridStatus.AI_ONLY, aiOnly.status)
+
+        val failed = com.example.ocr.HybridWeightResolver.resolve(null, null, "Timeout")
+        assertEquals(com.example.ocr.HybridStatus.BOTH_FAILED, failed.status)
+    }
+
+    @Test
+    fun qrCodeGenerator_validatesUpiAndBuildsDeepLink() {
+        assertTrue(com.example.export.QrCodeGenerator.isValidUpiId("myshop@okaxis"))
+        assertTrue(!com.example.export.QrCodeGenerator.isValidUpiId("invalid-upi"))
+
+        val withAmount = com.example.export.QrCodeGenerator.buildUpiUri(
+            upiId = "myshop@upi",
+            payeeName = "My Shop",
+            amountRupees = 1250.5,
+            note = "Weight Bill"
+        )
+        assertTrue(withAmount.startsWith("upi://pay?"))
+        assertTrue(withAmount.contains("pa=myshop%40upi"))
+        assertTrue(withAmount.contains("am=1250.50"))
+        assertTrue(withAmount.contains("cu=INR"))
+
+        val openAmount = com.example.export.QrCodeGenerator.buildUpiUri(
+            upiId = "myshop@upi",
+            payeeName = "My Shop",
+            amountRupees = null
+        )
+        assertTrue(!openAmount.contains("am="))
+    }
+
+    @Test
+    fun weightFormat_formatsRupeesAndRate() {
+        assertEquals("₹1,250.50", com.example.data.model.WeightFormat.formatRupees(1250.5))
+        assertEquals("₹45/kg", com.example.data.model.WeightFormat.formatRate(45.0))
+        assertEquals("₹45.5/kg", com.example.data.model.WeightFormat.formatRate(45.5))
+    }
 }

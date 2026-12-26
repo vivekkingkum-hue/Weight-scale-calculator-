@@ -51,7 +51,9 @@ import com.example.ui.AppTab
 import com.example.ui.ScaleSnapViewModel
 import com.example.ui.UiEvent
 import com.example.ui.components.EditEntryDialog
+import com.example.ui.components.HybridReviewDialog
 import com.example.ui.components.ManualAddDialog
+import com.example.ui.components.PdfExportDialog
 import com.example.ui.components.PhotoPreviewDialog
 import com.example.ui.screens.CalculatorScreen
 import com.example.ui.screens.ReportsScreen
@@ -64,6 +66,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Configure Firebase App Check with launch intent before any UI or Firebase calls.
+        configureAppCheck(this, intent)
+
         enableEdgeToEdge()
         setContent {
             ScaleSnapTheme {
@@ -91,6 +97,7 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
     val reportFilter by viewModel.reportFilter.collectAsStateWithLifecycle()
     val selectedDateEntries by viewModel.selectedDateEntries.collectAsStateWithLifecycle()
     val reportEntries by viewModel.reportEntries.collectAsStateWithLifecycle()
+    val todayEntryCount by viewModel.todayEntryCount.collectAsStateWithLifecycle()
     val distinctDates by viewModel.distinctDates.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
@@ -101,6 +108,8 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
     val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
     val lastSavedEntry by viewModel.lastSavedEntry.collectAsStateWithLifecycle()
     val editingEntry by viewModel.editingEntry.collectAsStateWithLifecycle()
+    val pendingReviewQueue by viewModel.pendingReviewQueue.collectAsStateWithLifecycle()
+    val showPdfExportDialog by viewModel.showPdfExportDialog.collectAsStateWithLifecycle()
     val showManualAdd by viewModel.showManualAddDialog.collectAsStateWithLifecycle()
     val photoPreviewEntry by viewModel.photoPreviewEntry.collectAsStateWithLifecycle()
     val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
@@ -188,9 +197,11 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                     selectedDateKey = selectedDateKey,
                     entries = selectedDateEntries,
                     activeProfile = activeProfile,
+                    cameraEnabled = userPrefs.cameraEnabled,
                     isScanning = isScanning,
                     batchProgress = batchProgress,
                     lastSavedEntry = lastSavedEntry,
+                    onToggleCamera = { viewModel.setCameraEnabled(it) },
                     onCaptureBitmap = { viewModel.scanAndSaveBitmap(it) },
                     onPickGallery = {
                         galleryPicker.launch(
@@ -238,13 +249,15 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                     selectedFilter = reportFilter,
                     selectedDateKey = selectedDateKey,
                     entries = reportEntries,
+                    todayCount = todayEntryCount,
                     includePhotosInPdf = userPrefs.includePhotosInPdf,
                     isExporting = isExporting,
                     onSelectFilter = { viewModel.selectReportFilter(it) },
+                    onClearNow = { viewModel.clearNowBatch() },
                     onToggleIncludePhotos = { viewModel.setIncludePhotosInPdf(it) },
                     onExportExcel = { viewModel.exportExcelReport() },
                     onExportCsv = { viewModel.exportCsvReport() },
-                    onExportPdf = { viewModel.exportPdfReport() },
+                    onExportPdf = { viewModel.openPdfExportDialog() },
                     onEditEntry = { viewModel.openEditDialog(it) },
                     onDeleteEntry = { viewModel.deleteEntry(it) },
                     onPhotoClick = { viewModel.openPhotoPreview(it) }
@@ -254,6 +267,8 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                     profiles = profiles,
                     activeProfile = activeProfile,
                     businessName = userPrefs.businessName,
+                    upiId = userPrefs.upiId,
+                    upiPayeeName = userPrefs.upiPayeeName,
                     storageText = viewModel.formatStorageSize(storageBytes),
                     photoCount = storedPhotoCount,
                     onSelectProfile = { viewModel.selectActiveProfile(it) },
@@ -264,10 +279,53 @@ fun ScaleSnapApp(viewModel: ScaleSnapViewModel) {
                     onDeleteProfile = { viewModel.deleteProfile(it) },
                     onClearLearnedRules = { viewModel.clearLearnedRules(it) },
                     onSaveBusinessName = { viewModel.updateBusinessName(it) },
+                    onSaveUpiDetails = { upi, payee -> viewModel.updateUpiDetails(upi, payee) },
                     onCleanupPhotos = { viewModel.cleanupPhotosKeepNumbers() }
                 )
             }
         }
+    }
+
+    // Hybrid OCR+AI Review Panel (opens immediately on mismatch or read failure)
+    pendingReviewQueue.firstOrNull()?.let { pending ->
+        HybridReviewDialog(
+            review = pending,
+            queueRemaining = pendingReviewQueue.size,
+            activeProfile = activeProfile,
+            onDiscard = { viewModel.discardHybridReview(pending) },
+            onSave = { valueText, unit, tareText, note, mode, rememberRule, sourceTag ->
+                viewModel.confirmHybridReview(
+                    pending,
+                    valueText,
+                    unit,
+                    tareText,
+                    note,
+                    mode,
+                    rememberRule,
+                    sourceTag
+                )
+            }
+        )
+    }
+
+    // PDF Export Popup (asks optional ₹/kg rate fresh every export)
+    if (showPdfExportDialog) {
+        PdfExportDialog(
+            rangeLabel = viewModel.currentRangeLabel(),
+            entryCount = reportEntries.size,
+            totalNetKg = reportEntries.sumOf { it.netWeightKg },
+            defaultIncludePhotos = userPrefs.includePhotosInPdf,
+            defaultIncludeUpiQr = userPrefs.includeUpiQrInPdf,
+            savedUpiId = userPrefs.upiId,
+            onDismiss = { viewModel.closePdfExportDialog() },
+            onGeneratePdf = { ratePerKg, includePhotos, includeUpiQr ->
+                viewModel.exportPdfReport(
+                    ratePerKg = ratePerKg,
+                    includePhotos = includePhotos,
+                    includeUpiQr = includeUpiQr
+                )
+            }
+        )
     }
 
     // Dialogs

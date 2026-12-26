@@ -23,7 +23,14 @@ import com.example.data.storage.PhotoStorage
 import com.example.export.ExcelExportEngine
 import com.example.export.PdfExportEngine
 import com.example.export.ShareHelper
+import com.example.ocr.AiReadResult
+import com.example.ocr.AiScaleReader
+import com.example.ocr.HybridStatus
+import com.example.ocr.HybridWeightResolver
 import com.example.ocr.ScaleOcrProcessor
+import com.example.ui.components.PendingHybridReview
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,6 +46,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.UUID
 
 enum class AppTab {
     SCAN,
@@ -76,6 +84,7 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
     private val photoStorage = PhotoStorage(application)
     private val repository = ScaleRepository(database, preferences, photoStorage)
     private val ocrProcessor = ScaleOcrProcessor()
+    private val aiScaleReader = AiScaleReader()
 
     private val _activeTab = MutableStateFlow(AppTab.SCAN)
     val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()
@@ -103,6 +112,12 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _photoPreviewEntry = MutableStateFlow<WeightEntryEntity?>(null)
     val photoPreviewEntry: StateFlow<WeightEntryEntity?> = _photoPreviewEntry.asStateFlow()
+
+    private val _pendingReviewQueue = MutableStateFlow<List<PendingHybridReview>>(emptyList())
+    val pendingReviewQueue: StateFlow<List<PendingHybridReview>> = _pendingReviewQueue.asStateFlow()
+
+    private val _showPdfExportDialog = MutableStateFlow(false)
+    val showPdfExportDialog: StateFlow<Boolean> = _showPdfExportDialog.asStateFlow()
 
     private val _isExporting = MutableStateFlow(false)
     val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
@@ -163,9 +178,14 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
     val reportEntries: StateFlow<List<WeightEntryEntity>> = combine(
         allEntries,
         _reportFilter,
-        _selectedDateKey
-    ) { entries, filter, dateKey ->
+        _selectedDateKey,
+        userPrefs
+    ) { entries, filter, dateKey, prefs ->
         when (filter) {
+            DateRangeFilter.NOW -> {
+                val startTs = prefs.sessionStartTimestamp
+                entries.filter { it.dateKey == WeightFormat.todayKey() && it.timestamp >= startTs }
+            }
             DateRangeFilter.TODAY -> entries.filter { it.dateKey == dateKey }
             DateRangeFilter.LAST_7 -> {
                 val from = WeightFormat.dateKeyDaysAgo(6)
@@ -178,6 +198,11 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
             DateRangeFilter.ALL -> entries
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val todayEntryCount: StateFlow<Int> = allEntries.combine(MutableStateFlow(Unit)) { entries, _ ->
+        val today = WeightFormat.todayKey()
+        entries.count { it.dateKey == today }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val calcTape: StateFlow<List<CalcTapeEntity>> = repository.calcTape
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -242,58 +267,57 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
         _lastSavedEntry.value = null
     }
 
+    fun openPdfExportDialog() {
+        if (reportEntries.value.isEmpty()) {
+            viewModelScope.launch {
+                _events.emit(UiEvent.Snackbar("No weight entries in this period to export"))
+            }
+            return
+        }
+        _showPdfExportDialog.value = true
+    }
+
+    fun closePdfExportDialog() {
+        _showPdfExportDialog.value = false
+    }
+
+    fun clearNowBatch() {
+        viewModelScope.launch {
+            repository.setSessionStartTimestamp(System.currentTimeMillis())
+            _events.emit(UiEvent.Snackbar("Cleared Now batch. All entries kept safe in Today."))
+        }
+    }
+
     /**
-     * 1-Click Scan & Save: saves the cropped bitmap locally, runs on-device OCR with the active
-     * ScaleProfile decimal rule (default last 3 digits), stores durably in Room, and shows quick edit.
+     * Hybrid 1-Click Scan & Save: runs offline ML Kit OCR + Gemini Vision AI in parallel.
+     * - If both match -> auto-save immediately with VERIFIED_HYBRID badge.
+     * - If mismatch, one failed, or both failed -> NEVER save 0.000; open review panel immediately!
      */
     fun scanAndSaveBitmap(bitmap: Bitmap) {
         if (_isScanning.value) return
         viewModelScope.launch {
             _isScanning.value = true
+            _batchProgress.value = "Checking OCR + AI…"
             try {
-                val saved = saveAndRecognizeSingle(bitmap)
-                _lastSavedEntry.value = saved
-                refreshStorageStats()
-                val msg = when {
-                    saved.isDuplicateWarning -> "Saved ${WeightFormat.formatKgWithUnit(saved.netWeightKg)} (duplicate photo warning)"
-                    saved.confidence == OcrConfidence.MEDIUM.name -> "Saved ${WeightFormat.formatKgWithUnit(saved.netWeightKg)} — tap Edit to verify"
-                    else -> "Saved ${WeightFormat.formatKgWithUnit(saved.netWeightKg)}"
+                when (val outcome = runHybridCheck(bitmap)) {
+                    is HybridCheckOutcome.AutoSaved -> {
+                        val saved = outcome.entry
+                        _lastSavedEntry.value = saved
+                        refreshStorageStats()
+                        val msg = if (saved.isDuplicateWarning) {
+                            "Verified (OCR+AI) ${WeightFormat.formatKgWithUnit(saved.netWeightKg)} · duplicate photo"
+                        } else {
+                            "Verified (OCR+AI): ${WeightFormat.formatKgWithUnit(saved.netWeightKg)}"
+                        }
+                        _events.emit(UiEvent.Snackbar(msg, actionLabel = "Undo", undoEntryId = saved.id))
+                    }
+                    is HybridCheckOutcome.NeedsReview -> {
+                        _pendingReviewQueue.update { it + outcome.review }
+                        refreshStorageStats()
+                    }
                 }
-                _events.emit(UiEvent.Snackbar(msg, actionLabel = "Undo", undoEntryId = saved.id))
             } catch (e: Exception) {
-                _events.emit(UiEvent.Snackbar("Could not read photo. Please retry or add manually."))
-            } finally {
-                _isScanning.value = false
-            }
-        }
-    }
-
-    /**
-     * Batch import multiple scale photos from Android Photo Picker (zero storage permission).
-     */
-    fun importGalleryPhotos(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        viewModelScope.launch {
-            _isScanning.value = true
-            var successCount = 0
-            var lastEntry: WeightEntryEntity? = null
-            var duplicateCount = 0
-            try {
-                uris.forEachIndexed { index, uri ->
-                    _batchProgress.value = "Reading ${index + 1} of ${uris.size}…"
-                    val bitmap = photoStorage.decodeFromUri(uri) ?: return@forEachIndexed
-                    val entry = saveAndRecognizeSingle(bitmap)
-                    if (entry.isDuplicateWarning) duplicateCount++
-                    lastEntry = entry
-                    successCount++
-                    bitmap.recycle()
-                }
-                if (lastEntry != null) {
-                    _lastSavedEntry.value = lastEntry
-                }
-                refreshStorageStats()
-                val dupNote = if (duplicateCount > 0) " ($duplicateCount duplicate)" else ""
-                _events.emit(UiEvent.Snackbar("Imported $successCount photo(s)$dupNote"))
+                _events.emit(UiEvent.Snackbar("Could not process photo. Please retry or add manually."))
             } finally {
                 _batchProgress.value = null
                 _isScanning.value = false
@@ -301,39 +325,192 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private suspend fun saveAndRecognizeSingle(bitmap: Bitmap): WeightEntryEntity {
+    /**
+     * Batch import multiple scale photos using Hybrid OCR + AI.
+     * Exact OCR==AI matches save immediately; mismatches/failures open in the review queue.
+     */
+    fun importGalleryPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _isScanning.value = true
+            var autoSavedCount = 0
+            var reviewCount = 0
+            var lastEntry: WeightEntryEntity? = null
+            val pending = mutableListOf<PendingHybridReview>()
+            try {
+                uris.forEachIndexed { index, uri ->
+                    _batchProgress.value = "Hybrid ${index + 1}/${uris.size}…"
+                    val bitmap = photoStorage.decodeFromUri(uri) ?: return@forEachIndexed
+                    when (val outcome = runHybridCheck(bitmap)) {
+                        is HybridCheckOutcome.AutoSaved -> {
+                            autoSavedCount++
+                            lastEntry = outcome.entry
+                        }
+                        is HybridCheckOutcome.NeedsReview -> {
+                            reviewCount++
+                            pending.add(outcome.review)
+                        }
+                    }
+                    bitmap.recycle()
+                }
+                if (lastEntry != null) {
+                    _lastSavedEntry.value = lastEntry
+                }
+                if (pending.isNotEmpty()) {
+                    _pendingReviewQueue.update { it + pending }
+                }
+                refreshStorageStats()
+                val summary = when {
+                    reviewCount > 0 && autoSavedCount > 0 ->
+                        "$autoSavedCount verified & saved, $reviewCount need review"
+                    reviewCount > 0 ->
+                        "$reviewCount photo(s) need quick confirmation"
+                    else ->
+                        "Verified & saved $autoSavedCount photo(s)"
+                }
+                _events.emit(UiEvent.Snackbar(summary))
+            } finally {
+                _batchProgress.value = null
+                _isScanning.value = false
+            }
+        }
+    }
+
+    private sealed interface HybridCheckOutcome {
+        data class AutoSaved(val entry: WeightEntryEntity) : HybridCheckOutcome
+        data class NeedsReview(val review: PendingHybridReview) : HybridCheckOutcome
+    }
+
+    private suspend fun runHybridCheck(bitmap: Bitmap): HybridCheckOutcome {
         val profile = activeProfile.value
         val savedPhoto = photoStorage.saveBitmap(bitmap)
         val duplicate = repository.findDuplicatePhoto(savedPhoto.hash) != null
-        val parsed = ocrProcessor.recognizeWeight(bitmap, profile)
-
         val now = System.currentTimeMillis()
-        val unit = parsed?.unit ?: WeightUnit.fromName(profile.defaultUnit)
-        val decimalMode = DecimalMode.fromName(profile.decimalMode)
-        val decimalsUsed = parsed?.decimalPlacesUsed ?: (decimalMode.digitsAfterDecimal ?: 3)
-        val origValue = parsed?.value ?: 0.0
-        val weightKg = parsed?.weightKg ?: 0.0
-        val confidence = if (parsed == null) OcrConfidence.MEDIUM else parsed.confidence
 
-        val entity = WeightEntryEntity(
-            dateKey = _selectedDateKey.value,
-            timestamp = now,
-            rawOcrText = parsed?.matchedToken ?: parsed?.rawText ?: "",
-            originalValue = origValue,
-            originalUnit = unit.name,
-            weightKg = weightKg,
-            tareKg = 0.0,
-            netWeightKg = weightKg,
-            decimalPlacesUsed = decimalsUsed,
-            profileId = profile.id,
-            photoPath = savedPhoto.path,
-            photoHash = savedPhoto.hash,
-            note = if (parsed == null) "Unreadable OCR — please edit" else "",
-            confidence = confidence.name,
-            isDuplicateWarning = duplicate
-        )
-        val id = repository.insertEntry(entity)
-        return entity.copy(id = id)
+        val (ocrResult, aiResultOutcome) = coroutineScope {
+            val ocrDeferred = async { ocrProcessor.recognizeWeight(bitmap, profile) }
+            val aiDeferred = async { aiScaleReader.readWeight(bitmap, profile) }
+            Pair(ocrDeferred.await(), aiDeferred.await())
+        }
+
+        val aiParsed = (aiResultOutcome as? AiReadResult.Success)?.parsed
+        val aiError = (aiResultOutcome as? AiReadResult.Unavailable)?.reason
+        val resolution = HybridWeightResolver.resolve(ocrResult, aiParsed, aiError)
+
+        return if (resolution.status == HybridStatus.MATCH && resolution.ocrResult != null) {
+            val matched = resolution.ocrResult
+            val entity = WeightEntryEntity(
+                dateKey = _selectedDateKey.value,
+                timestamp = now,
+                rawOcrText = matched.matchedToken.ifBlank { matched.rawText },
+                originalValue = matched.value,
+                originalUnit = matched.unit.name,
+                weightKg = matched.weightKg,
+                tareKg = 0.0,
+                netWeightKg = matched.weightKg,
+                decimalPlacesUsed = matched.decimalPlacesUsed,
+                profileId = profile.id,
+                photoPath = savedPhoto.path,
+                photoHash = savedPhoto.hash,
+                note = "",
+                confidence = OcrConfidence.VERIFIED_HYBRID.name,
+                isDuplicateWarning = duplicate
+            )
+            val id = repository.insertEntry(entity)
+            HybridCheckOutcome.AutoSaved(entity.copy(id = id))
+        } else {
+            HybridCheckOutcome.NeedsReview(
+                PendingHybridReview(
+                    tempId = UUID.randomUUID().toString(),
+                    photoPath = savedPhoto.path,
+                    photoHash = savedPhoto.hash,
+                    isDuplicateWarning = duplicate,
+                    profileId = profile.id,
+                    dateKey = _selectedDateKey.value,
+                    timestamp = now,
+                    resolution = resolution
+                )
+            )
+        }
+    }
+
+    fun confirmHybridReview(
+        review: PendingHybridReview,
+        valueText: String,
+        unit: WeightUnit,
+        tareKgText: String,
+        note: String,
+        decimalMode: DecimalMode,
+        rememberForProfile: Boolean,
+        sourceTag: String
+    ) {
+        val cleanedText = valueText.trim()
+        val numeric = parseUserValue(cleanedText, decimalMode) ?: return
+        val tare = tareKgText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        val grossKg = round4(unit.toKg(numeric))
+        val netKg = round4((grossKg - tare).coerceAtLeast(0.0))
+        val decimals = if (cleanedText.contains('.')) {
+            cleanedText.substringAfter('.').length.coerceIn(0, 4)
+        } else {
+            decimalMode.digitsAfterDecimal ?: 0
+        }
+        val confidence = when (sourceTag) {
+            "AI" -> OcrConfidence.AI_ONLY
+            "OCR" -> OcrConfidence.HIGH
+            else -> OcrConfidence.MANUAL
+        }
+        val rawText = review.resolution.ocrResult?.matchedToken
+            ?: review.resolution.aiResult?.matchedToken
+            ?: cleanedText
+
+        viewModelScope.launch {
+            val entity = WeightEntryEntity(
+                dateKey = review.dateKey,
+                timestamp = review.timestamp,
+                rawOcrText = rawText,
+                originalValue = numeric,
+                originalUnit = unit.name,
+                weightKg = grossKg,
+                tareKg = tare,
+                netWeightKg = netKg,
+                decimalPlacesUsed = decimals,
+                profileId = review.profileId,
+                photoPath = review.photoPath,
+                photoHash = review.photoHash,
+                note = note.trim(),
+                confidence = confidence.name,
+                isDuplicateWarning = review.isDuplicateWarning
+            )
+            val id = repository.insertEntry(entity)
+            _lastSavedEntry.value = entity.copy(id = id)
+            if (rememberForProfile) {
+                repository.learnCorrectionForProfile(
+                    profileId = review.profileId,
+                    decimalMode = decimalMode,
+                    unit = unit,
+                    rawOcrText = rawText,
+                    correctedDigitsOnly = cleanedText.filter { it.isDigit() }
+                )
+            }
+            _pendingReviewQueue.update { list -> list.filterNot { it.tempId == review.tempId } }
+            refreshStorageStats()
+            _events.emit(
+                UiEvent.Snackbar(
+                    "Saved ${WeightFormat.formatKgWithUnit(netKg)}",
+                    actionLabel = "Undo",
+                    undoEntryId = id
+                )
+            )
+        }
+    }
+
+    fun discardHybridReview(review: PendingHybridReview) {
+        viewModelScope.launch {
+            photoStorage.deletePhoto(review.photoPath)
+            _pendingReviewQueue.update { list -> list.filterNot { it.tempId == review.tempId } }
+            refreshStorageStats()
+            _events.emit(UiEvent.Snackbar("Unverified scan discarded"))
+        }
     }
 
     fun addManualEntry(
@@ -545,6 +722,20 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
     fun setIncludePhotosInPdf(include: Boolean) {
         viewModelScope.launch {
             repository.setIncludePhotosInPdf(include)
+        }
+    }
+
+    fun updateUpiDetails(upiId: String, payeeName: String) {
+        viewModelScope.launch {
+            repository.setUpiDetails(upiId, payeeName)
+            val msg = if (upiId.isBlank()) "UPI ID removed" else "UPI ID saved for PDF QR"
+            _events.emit(UiEvent.Snackbar(msg))
+        }
+    }
+
+    fun setCameraEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setCameraEnabled(enabled)
         }
     }
 
@@ -775,7 +966,16 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun exportPdfReport() {
+    fun exportPdfReport(
+        ratePerKg: Double? = null,
+        includePhotos: Boolean = userPrefs.value.includePhotosInPdf,
+        includeUpiQr: Boolean = userPrefs.value.includeUpiQrInPdf
+    ) {
+        _showPdfExportDialog.value = false
+        viewModelScope.launch {
+            repository.setIncludePhotosInPdf(includePhotos)
+            repository.setIncludeUpiQrInPdf(includeUpiQr)
+        }
         runExport {
             val entries = reportEntries.value
             val prefs = userPrefs.value
@@ -786,7 +986,11 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
                 rangeLabel = currentRangeLabel(),
                 entries = entries,
                 calcTape = tape,
-                includePhotos = prefs.includePhotosInPdf
+                includePhotos = includePhotos,
+                ratePerKg = ratePerKg,
+                upiId = prefs.upiId,
+                upiPayeeName = prefs.upiPayeeName,
+                includeUpiQr = includeUpiQr
             )
             UiEvent.ShareReport(file, ShareHelper.MIME_PDF, "${prefs.businessName} (PDF)")
         }
@@ -811,7 +1015,8 @@ class ScaleSnapViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun currentRangeLabel(): String = when (_reportFilter.value) {
+    fun currentRangeLabel(): String = when (_reportFilter.value) {
+        DateRangeFilter.NOW -> "Now Batch"
         DateRangeFilter.TODAY -> WeightFormat.displayDate(_selectedDateKey.value)
         DateRangeFilter.LAST_7 -> "Last 7 Days"
         DateRangeFilter.LAST_30 -> "Last 30 Days"
